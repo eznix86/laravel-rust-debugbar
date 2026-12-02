@@ -166,3 +166,7 @@ debugbar::add_collector(SlowRequests);
 - Query values show as their type, such as `<Option<&str>>`, unless the query binds them with `bind_visible`.
 - Memory is the process's peak, not the request's own use.
 - Some features need data that Laravel for Rust does not expose yet, such as cache values, mail bodies, gate checks and dispatched events. The [issues](https://github.com/eznix86/laravel-rust-debugbar/issues) list them, with the framework change each one needs.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
