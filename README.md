@@ -1,5 +1,7 @@
 # laravel-rust-debugbar
 
+![The debug bar open on the Queries tab, over the Laravel welcome page](docs/screenshot.png)
+
 A debug bar for Laravel for Rust applications. It shows each request, console command and queued job with its queries, log messages, cache, Redis, mail, view and HTTP client activity, exceptions, timeline, headers, cookies, session and Inertia props.
 
 `FEATURES.md` compares it, feature by feature, with Laravel Debugbar for PHP.
