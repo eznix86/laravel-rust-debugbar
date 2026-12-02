@@ -1,0 +1,494 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::recorder::Collected;
+use crate::storage::Storage;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Query {
+    pub sql: String,
+    pub bindings: Vec<String>,
+    pub bindings_hidden: bool,
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub backtrace: Vec<String>,
+    pub explainable: bool,
+    #[serde(default)]
+    pub runnable: bool,
+    pub connection: String,
+    pub location: String,
+    pub start_ms: f64,
+    pub duration_ms: f64,
+    pub duplicate: bool,
+    pub slow: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub level: String,
+    pub target: String,
+    pub message: String,
+    pub fields: Vec<(String, String)>,
+    pub at_ms: f64,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityKind {
+    Cache,
+    Redis,
+    Mail,
+    Views,
+    Http,
+    Exceptions,
+}
+
+impl ActivityKind {
+    pub fn of_target(target: &str) -> Option<Self> {
+        match target {
+            "laravel::cache" => Some(Self::Cache),
+            "laravel::redis" => Some(Self::Redis),
+            "laravel::mail" => Some(Self::Mail),
+            "laravel::view" => Some(Self::Views),
+            "laravel::http::client" => Some(Self::Http),
+            "laravel::errors" => Some(Self::Exceptions),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Activity {
+    pub kind: ActivityKind,
+    pub message: String,
+    pub fields: Vec<(String, String)>,
+    pub at_ms: f64,
+    pub duration_ms: Option<f64>,
+    #[serde(default)]
+    pub code: Option<CodeSnippet>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeSnippet {
+    pub file: String,
+    pub line: usize,
+    pub start_line: usize,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomTab {
+    pub name: String,
+    pub entries: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Measure {
+    pub label: String,
+    pub start_ms: f64,
+    pub duration_ms: f64,
+    #[serde(default)]
+    pub params: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordKind {
+    Request,
+    Command,
+    Job,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestRecord {
+    pub id: u64,
+    pub kind: RecordKind,
+    pub time_ms: u64,
+    pub method: String,
+    pub uri: String,
+    pub status: u16,
+    pub duration_ms: f64,
+    pub ip: Option<String>,
+    pub details: Vec<(String, String)>,
+    pub route: Option<String>,
+    pub request_headers: Vec<(String, String)>,
+    pub response_headers: Vec<(String, String)>,
+    pub inertia_component: Option<String>,
+    pub inertia_props: Option<Value>,
+    #[serde(default)]
+    pub inertia_page_file: Option<String>,
+    #[serde(default)]
+    pub request_body: Option<Value>,
+    #[serde(default)]
+    pub cookies: Vec<(String, String)>,
+    #[serde(default)]
+    pub session: Option<Value>,
+    #[serde(default)]
+    pub user: Option<Value>,
+    #[serde(default)]
+    pub environment: Option<Value>,
+    #[serde(default)]
+    pub memory_peak_bytes: Option<u64>,
+    pub queries: Vec<Query>,
+    #[serde(default)]
+    pub queries_excluded: usize,
+    pub messages: Vec<Message>,
+    pub activity: Vec<Activity>,
+    pub measures: Vec<Measure>,
+    #[serde(default)]
+    pub custom: Vec<CustomTab>,
+}
+
+impl RequestRecord {
+    pub fn new(id: u64, kind: RecordKind, method: impl Into<String>, uri: impl Into<String>) -> Self {
+        Self {
+            id,
+            kind,
+            time_ms: now_ms(),
+            method: method.into(),
+            uri: uri.into(),
+            status: 0,
+            duration_ms: 0.0,
+            ip: None,
+            details: Vec::new(),
+            route: None,
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
+            inertia_component: None,
+            inertia_props: None,
+            inertia_page_file: None,
+            request_body: None,
+            cookies: Vec::new(),
+            session: None,
+            user: None,
+            environment: None,
+            memory_peak_bytes: None,
+            queries: Vec::new(),
+            queries_excluded: 0,
+            messages: Vec::new(),
+            activity: Vec::new(),
+            measures: Vec::new(),
+            custom: Vec::new(),
+        }
+    }
+
+    pub fn summary(&self) -> RequestSummary {
+        RequestSummary {
+            id: self.id,
+            kind: self.kind,
+            time_ms: self.time_ms,
+            method: self.method.clone(),
+            uri: self.uri.clone(),
+            status: self.status,
+            duration_ms: self.duration_ms,
+            ip: self.ip.clone(),
+            queries: self.queries.len(),
+            messages: self.messages.len(),
+            exceptions: self
+                .activity
+                .iter()
+                .filter(|activity| activity.kind == ActivityKind::Exceptions)
+                .count(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestSummary {
+    pub id: u64,
+    pub kind: RecordKind,
+    pub time_ms: u64,
+    pub method: String,
+    pub uri: String,
+    pub status: u16,
+    pub duration_ms: f64,
+    pub ip: Option<String>,
+    pub queries: usize,
+    pub messages: usize,
+    pub exceptions: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    pub method: Option<String>,
+    pub uri: Option<String>,
+    pub ip: Option<String>,
+    pub kind: Option<RecordKind>,
+    pub offset: usize,
+    pub limit: Option<usize>,
+}
+
+impl Filter {
+    fn matches(&self, summary: &RequestSummary) -> bool {
+        self.method
+            .as_ref()
+            .is_none_or(|method| method.eq_ignore_ascii_case(&summary.method))
+            && self.uri.as_ref().is_none_or(|pattern| wildcard(pattern, &summary.uri))
+            && self.ip.as_ref().is_none_or(|ip| summary.ip.as_ref() == Some(ip))
+            && self.kind.is_none_or(|kind| kind == summary.kind)
+    }
+}
+
+pub struct History {
+    storage: Box<dyn Storage>,
+    capacity: usize,
+    max_age: Option<std::time::Duration>,
+    slow_query_ms: f64,
+    only_slow_queries: bool,
+    disabled_collectors: Vec<String>,
+    last_id: AtomicU64,
+}
+
+impl History {
+    pub fn new(storage: impl Storage + 'static, capacity: usize, slow_query_ms: u64) -> Self {
+        Self {
+            storage: Box::new(storage),
+            capacity: capacity.max(1),
+            max_age: None,
+            slow_query_ms: slow_query_ms as f64,
+            only_slow_queries: false,
+            disabled_collectors: Vec::new(),
+            last_id: AtomicU64::new(0),
+        }
+    }
+
+    pub fn disabled_collectors(mut self, collectors: &[String]) -> Self {
+        self.disabled_collectors = collectors
+            .iter()
+            .map(|collector| collector.trim().to_lowercase())
+            .collect();
+        self
+    }
+
+    fn strip(&self, record: &mut RequestRecord) {
+        let off = |collector: &str| self.disabled_collectors.iter().any(|disabled| disabled == collector);
+
+        if off("queries") {
+            record.queries_excluded += record.queries.len();
+            record.queries.clear();
+        }
+        if off("messages") {
+            record.messages.clear();
+        }
+        if off("timeline") {
+            record.measures.clear();
+        }
+        if off("headers") {
+            record.request_headers.clear();
+            record.response_headers.clear();
+        }
+        if off("cookies") {
+            record.cookies.clear();
+        }
+        if off("session") {
+            record.session = None;
+        }
+        if off("user") {
+            record.user = None;
+        }
+        if off("body") {
+            record.request_body = None;
+        }
+        if off("environment") {
+            record.environment = None;
+        }
+        if off("memory") {
+            record.memory_peak_bytes = None;
+        }
+        if off("route") {
+            record.route = None;
+        }
+        if off("inertia") {
+            record.inertia_component = None;
+            record.inertia_props = None;
+            record.inertia_page_file = None;
+        }
+        record.activity.retain(|activity| {
+            let name = serde_json::to_value(activity.kind)
+                .ok()
+                .and_then(|kind| kind.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            !off(&name)
+        });
+    }
+
+    pub fn max_age_hours(mut self, hours: u64) -> Self {
+        self.max_age = (hours > 0).then(|| std::time::Duration::from_secs(hours * 3600));
+        self
+    }
+
+    fn oldest_kept_id(&self) -> u64 {
+        self.max_age
+            .and_then(|age| SystemTime::now().checked_sub(age))
+            .and_then(|cutoff| cutoff.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_micros() as u64)
+    }
+
+    pub fn only_slow_queries(mut self, only: bool) -> Self {
+        self.only_slow_queries = only;
+        self
+    }
+
+    pub fn next_id(&self) -> u64 {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_micros() as u64);
+        let previous = self.last_id.fetch_max(now, Ordering::Relaxed);
+
+        if previous >= now {
+            self.last_id.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            now
+        }
+    }
+
+    pub fn store(&self, mut record: RequestRecord, collected: Collected) -> laravel::Result<RequestRecord> {
+        let recorded = collected.queries.len();
+        record.queries = self.flag(collected.queries);
+        record.queries_excluded = collected.queries_excluded + recorded - record.queries.len();
+        record.messages = collected.messages;
+        record.activity = collected.activity;
+        record.measures = collected.measures;
+        record.custom = collected.custom;
+        record.session = record.session.take().or(collected.session);
+        record.user = record.user.take().or(collected.user);
+        for collector in crate::api::collectors() {
+            if let Some(entry) = collector.collect(&record) {
+                crate::api::push_custom(&mut record.custom, collector.name(), entry);
+            }
+        }
+
+        self.strip(&mut record);
+        self.storage.save(&record)?;
+        self.storage.prune(self.capacity, self.oldest_kept_id())?;
+
+        Ok(record)
+    }
+
+    pub fn find(&self, id: u64) -> laravel::Result<Option<RequestRecord>> {
+        Ok(self.storage.find(id)?)
+    }
+
+    pub fn latest(&self) -> laravel::Result<Option<RequestRecord>> {
+        match self.storage.summaries()?.first() {
+            Some(summary) => self.find(summary.id),
+            None => Ok(None),
+        }
+    }
+
+    pub fn summaries(&self, filter: &Filter) -> laravel::Result<Vec<RequestSummary>> {
+        Ok(self
+            .storage
+            .summaries()?
+            .into_iter()
+            .filter(|summary| filter.matches(summary))
+            .skip(filter.offset)
+            .take(filter.limit.unwrap_or(usize::MAX))
+            .collect())
+    }
+
+    pub fn clear(&self) -> laravel::Result<()> {
+        Ok(self.storage.clear()?)
+    }
+
+    fn flag(&self, mut queries: Vec<Query>) -> Vec<Query> {
+        let mut seen: HashMap<(String, Vec<String>), usize> = HashMap::new();
+
+        for query in &queries {
+            *seen.entry((query.sql.clone(), query.bindings.clone())).or_default() += 1;
+        }
+
+        for query in &mut queries {
+            query.duplicate = !query.bindings_hidden && seen[&(query.sql.clone(), query.bindings.clone())] > 1;
+            query.slow = query.duration_ms >= self.slow_query_ms;
+        }
+
+        if self.only_slow_queries {
+            queries.retain(|query| query.slow);
+        }
+
+        queries
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+pub fn wildcard(pattern: &str, value: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = value.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+
+    if parts.is_empty() {
+        return rest.is_empty();
+    }
+
+    for (index, part) in parts.iter().enumerate() {
+        if index == parts.len() - 1 {
+            return rest.ends_with(part);
+        }
+        match rest.find(part) {
+            Some(position) => rest = &rest[position + part.len()..],
+            None => return false,
+        }
+    }
+
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{History, RecordKind, RequestRecord, wildcard};
+    use crate::recorder::Collected;
+    use crate::storage::{MemoryStorage, Storage};
+
+    #[test]
+    fn records_older_than_the_history_hours_are_dropped_on_the_next_store() {
+        let storage = std::sync::Arc::new(MemoryStorage::default());
+        storage
+            .save(&RequestRecord::new(1, RecordKind::Request, "GET", "/old"))
+            .unwrap();
+
+        let kept = History::new(storage.clone(), 50, 100).max_age_hours(0);
+        kept.store(
+            RequestRecord::new(kept.next_id(), RecordKind::Request, "GET", "/new"),
+            Collected::default(),
+        )
+        .unwrap();
+        assert!(storage.find(1).unwrap().is_some());
+
+        let expiring = History::new(storage.clone(), 50, 100).max_age_hours(24);
+        expiring
+            .store(
+                RequestRecord::new(expiring.next_id(), RecordKind::Request, "GET", "/new"),
+                Collected::default(),
+            )
+            .unwrap();
+        assert!(storage.find(1).unwrap().is_none());
+        assert_eq!(storage.summaries().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_uri_pattern_matches_with_stars_as_wildcards() {
+        assert!(wildcard("/users/*", "/users/42"));
+        assert!(wildcard("/users/*/posts", "/users/42/posts"));
+        assert!(wildcard("*", "/anything"));
+        assert!(wildcard("/pings", "/pings"));
+        assert!(!wildcard("/pings", "/pings/1"));
+        assert!(!wildcard("/users/*/posts", "/users/42/comments"));
+    }
+}

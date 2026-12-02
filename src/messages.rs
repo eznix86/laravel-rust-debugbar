@@ -1,0 +1,521 @@
+use std::fmt;
+use std::sync::Arc;
+use std::time::Instant;
+
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Level, Span, Subscriber};
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::history::{Activity, ActivityKind, History, Message, RecordKind, RequestRecord};
+use crate::recorder::{Recorder, in_request, milliseconds};
+
+const TRANSPORT_TARGETS: [&str; 8] = ["sqlx", "hyper", "reqwest", "h2", "rustls", "tower", "mio", "tokio"];
+
+#[derive(Default)]
+pub struct MessagesLayer {
+    history: Option<Arc<History>>,
+    inactive: bool,
+    view_exclude: Vec<String>,
+}
+
+impl MessagesLayer {
+    pub fn new(history: Arc<History>) -> Self {
+        Self {
+            history: Some(history),
+            inactive: false,
+            view_exclude: Vec::new(),
+        }
+    }
+
+    pub fn excluding_views(mut self, prefixes: &[String]) -> Self {
+        self.view_exclude = prefixes
+            .iter()
+            .map(|prefix| prefix.trim().to_owned())
+            .filter(|prefix| !prefix.is_empty())
+            .collect();
+        self
+    }
+
+    pub fn inactive_until_enabled(mut self) -> Self {
+        self.inactive = true;
+        self
+    }
+}
+
+struct MatchedRoute(String);
+
+struct SpanRecording {
+    recorder: Arc<Recorder>,
+    record: RequestRecord,
+    failed: bool,
+}
+
+impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLayer {
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        remember_route(id, &context, |visitor| attributes.record(visitor));
+
+        let Some(history) = &self.history else {
+            return;
+        };
+        let metadata = attributes.metadata();
+        let kind = match (metadata.target(), metadata.name()) {
+            ("laravel::console", "command") => RecordKind::Command,
+            ("laravel::queue", "job") => RecordKind::Job,
+            _ => return,
+        };
+        if in_request().is_some() {
+            return;
+        }
+
+        let mut fields = Fields::default();
+        attributes.record(&mut fields);
+        let (method, name_field) = match kind {
+            RecordKind::Command => ("CLI", "command"),
+            _ => ("JOB", "job"),
+        };
+        let name = fields.take(name_field).unwrap_or_default();
+        if name.starts_with("debugbar:") {
+            return;
+        }
+
+        let mut record = RequestRecord::new(history.next_id(), kind, method, name);
+        record.details = fields
+            .rest
+            .into_iter()
+            .filter(|(field, _)| !field.contains('.'))
+            .collect();
+
+        if let Some(span) = context.span(id) {
+            span.extensions_mut().insert(SpanRecording {
+                recorder: Arc::new(Recorder::with_active(!self.inactive)),
+                record,
+                failed: false,
+            });
+        }
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
+        remember_route(id, &context, |visitor| values.record(visitor));
+
+        let Some(span) = context.span(id) else {
+            return;
+        };
+        let mut extensions = span.extensions_mut();
+        let Some(recording) = extensions.get_mut::<SpanRecording>() else {
+            return;
+        };
+
+        let mut fields = Fields::default();
+        values.record(&mut fields);
+        if let Some(code) = fields.take("process.exit.code").and_then(|code| code.parse().ok()) {
+            recording.record.status = code;
+        }
+        if fields
+            .take("otel.status_code")
+            .is_some_and(|status| status.eq_ignore_ascii_case("error"))
+        {
+            recording.failed = true;
+        }
+    }
+
+    fn on_close(&self, id: Id, context: Context<'_, S>) {
+        let (Some(history), Some(span)) = (&self.history, context.span(&id)) else {
+            return;
+        };
+        let Some(SpanRecording {
+            recorder,
+            mut record,
+            failed,
+        }) = span.extensions_mut().remove::<SpanRecording>()
+        else {
+            return;
+        };
+
+        if !recorder.is_active() {
+            return;
+        }
+        record.duration_ms = milliseconds(recorder.elapsed());
+        if failed && record.status == 0 {
+            record.status = 1;
+        }
+        let _ = history.store(record, recorder.take());
+    }
+
+    fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
+        if is_noise(event) {
+            return;
+        }
+
+        let Some(recorder) = in_request().or_else(|| {
+            context.event_scope(event)?.find_map(|span| {
+                span.extensions()
+                    .get::<SpanRecording>()
+                    .map(|recording| recording.recorder.clone())
+            })
+        }) else {
+            return;
+        };
+        let at = Instant::now();
+
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        let target = event.metadata().target();
+        if target == "laravel::view" {
+            let view = fields.value("view").unwrap_or_default().to_owned();
+            if self.view_exclude.iter().any(|prefix| view.starts_with(prefix.as_str())) {
+                return;
+            }
+            if let Some(file) = view_file(&view) {
+                fields.rest.push(("file".to_owned(), file));
+            }
+        }
+
+        recorder.collect(|recorder, collected| {
+            let at_ms = recorder.since_start(at);
+
+            match ActivityKind::of_target(target) {
+                Some(kind) => collected.activity.push(Activity {
+                    kind,
+                    duration_ms: fields.duration_ms(),
+                    code: (kind == ActivityKind::Exceptions)
+                        .then(|| fields.value("location").and_then(crate::api::snippet))
+                        .flatten(),
+                    message: fields.message,
+                    fields: fields.rest,
+                    at_ms,
+                }),
+                None => collected.messages.push(Message {
+                    level: event.metadata().level().to_string(),
+                    target: target.to_owned(),
+                    message: fields.message,
+                    fields: fields.rest,
+                    at_ms,
+                    location: event_location(event.metadata()),
+                    value: None,
+                }),
+            }
+        });
+    }
+}
+
+fn remember_route<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
+    id: &Id,
+    context: &Context<'_, S>,
+    record: impl FnOnce(&mut Fields),
+) {
+    let mut fields = Fields::default();
+    record(&mut fields);
+
+    if let Some((_, route)) = fields.rest.into_iter().find(|(name, _)| name == "route")
+        && let Some(span) = context.span(id)
+    {
+        span.extensions_mut().replace(MatchedRoute(route));
+    }
+}
+
+pub fn span_recorder() -> Option<Arc<Recorder>> {
+    let id = Span::current().id()?;
+
+    tracing::dispatcher::get_default(|dispatch| {
+        let registry = dispatch.downcast_ref::<Registry>()?;
+        let span = registry.span(&id)?;
+
+        span.scope().find_map(|span| {
+            span.extensions()
+                .get::<SpanRecording>()
+                .map(|recording| recording.recorder.clone())
+        })
+    })
+}
+
+pub fn matched_route() -> Option<String> {
+    let id = Span::current().id()?;
+
+    tracing::dispatcher::get_default(|dispatch| {
+        let registry = dispatch.downcast_ref::<Registry>()?;
+        let span = registry.span(&id)?;
+
+        span.scope()
+            .find_map(|span| span.extensions().get::<MatchedRoute>().map(|route| route.0.clone()))
+    })
+}
+
+fn view_file(view: &str) -> Option<String> {
+    let root = std::env::current_dir().ok()?;
+    let name = view.replace('.', "/");
+
+    ["html", "jinja", "j2"].into_iter().find_map(|extension| {
+        let file = format!("resources/views/{name}.{extension}");
+        root.join(&file).exists().then_some(file)
+    })
+}
+
+fn event_location(metadata: &tracing::Metadata<'_>) -> Option<String> {
+    let file = metadata.file()?;
+    let file = std::env::current_dir()
+        .ok()
+        .and_then(|root| file.strip_prefix(&format!("{}/", root.display())).map(str::to_owned))
+        .unwrap_or_else(|| file.to_owned());
+
+    Some(match metadata.line() {
+        Some(line) => format!("{}:{line}", crate::queries::short_path(&file)),
+        None => crate::queries::short_path(&file),
+    })
+}
+
+fn is_noise(event: &Event<'_>) -> bool {
+    let target = event.metadata().target();
+
+    *event.metadata().level() == Level::TRACE
+        || TRANSPORT_TARGETS
+            .iter()
+            .any(|transport| target == *transport || target.starts_with(&format!("{transport}::")))
+        || target.starts_with("hyper_util")
+}
+
+#[derive(Default)]
+struct Fields {
+    message: String,
+    rest: Vec<(String, String)>,
+}
+
+impl Visit for Fields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.store(field, value.to_owned());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.store(field, format!("{value:?}"));
+    }
+}
+
+impl Fields {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.rest
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn take(&mut self, name: &str) -> Option<String> {
+        let position = self.rest.iter().position(|(field, _)| field == name)?;
+        Some(self.rest.remove(position).1)
+    }
+
+    fn duration_ms(&self) -> Option<f64> {
+        self.rest
+            .iter()
+            .find(|(name, _)| name == "duration_ms")
+            .and_then(|(_, value)| value.parse().ok())
+    }
+
+    fn store(&mut self, field: &Field, value: String) {
+        if field.name() == "message" {
+            self.message = value;
+        } else {
+            self.rest.push((field.name().to_owned(), value));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::{MessagesLayer, matched_route};
+    use crate::history::ActivityKind;
+    use crate::recorder::Recorder;
+
+    #[tokio::test]
+    async fn a_log_event_inside_a_request_is_recorded_with_its_level_message_and_fields() {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
+        let recorder = Arc::new(Recorder::with_active(true));
+
+        recorder
+            .clone()
+            .scope(async { tracing::warn!(user = 7, "page rendered") })
+            .await;
+        tracing::warn!("outside any request");
+
+        let messages = recorder.take().messages;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].level, "WARN");
+        assert_eq!(messages[0].message, "page rendered");
+        assert_eq!(messages[0].fields, [("user".to_owned(), "7".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn framework_lines_become_activity_of_their_kind_and_sqlx_lines_are_dropped() {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
+        let recorder = Arc::new(Recorder::with_active(true));
+
+        recorder
+            .clone()
+            .scope(async {
+                tracing::debug!(target: "laravel::cache", store = "redis", key = "user:7", duration_ms = 1.5, "Cache hit");
+                tracing::debug!(target: "laravel::view", view = "app", duration_ms = 0.25, "View rendered");
+                tracing::debug!(target: "laravel::mail", mailer = "log", "Mail sent");
+                tracing::debug!(target: "sqlx::query", "select 1");
+                tracing::debug!(target: "hyper_util::client::legacy::pool", "reuse idle connection");
+                tracing::trace!(target: "app::orders", "too fine-grained");
+            })
+            .await;
+
+        let collected = recorder.take();
+        let kinds: Vec<_> = collected.activity.iter().map(|activity| activity.kind).collect();
+        assert_eq!(kinds, [ActivityKind::Cache, ActivityKind::Views, ActivityKind::Mail]);
+        assert_eq!(collected.activity[0].message, "Cache hit");
+        assert_eq!(collected.activity[0].duration_ms, Some(1.5));
+        assert!(
+            collected.activity[0]
+                .fields
+                .contains(&("key".to_owned(), "user:7".to_owned()))
+        );
+        assert_eq!(collected.activity[2].duration_ms, None);
+        assert!(collected.messages.is_empty());
+    }
+
+    #[test]
+    fn the_route_recorded_on_the_request_span_is_found_from_a_child_span() {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
+
+        let request = tracing::info_span!("request", route = tracing::field::Empty);
+        request.record("route", "/orders/{order}");
+        let _request = request.enter();
+        let _handler = tracing::info_span!("handler").entered();
+
+        assert_eq!(matched_route().as_deref(), Some("/orders/{order}"));
+    }
+
+    #[test]
+    fn there_is_no_route_outside_a_request_span() {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
+
+        assert_eq!(matched_route(), None);
+    }
+
+    #[tokio::test]
+    async fn a_reported_error_becomes_an_exception() {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
+        let recorder = Arc::new(Recorder::with_active(true));
+
+        recorder
+            .clone()
+            .scope(async {
+                tracing::error!(target: "laravel::errors", r#type = "app::OrderMissing", location = "src/orders.rs:12", "Order not found");
+            })
+            .await;
+
+        let activity = recorder.take().activity;
+        assert_eq!(activity[0].kind, ActivityKind::Exceptions);
+        assert_eq!(activity[0].message, "Order not found");
+        assert!(
+            activity[0]
+                .fields
+                .contains(&("location".to_owned(), "src/orders.rs:12".to_owned()))
+        );
+    }
+
+    fn layer_with_history() -> (Arc<crate::history::History>, MessagesLayer) {
+        let history = Arc::new(crate::history::History::new(
+            crate::storage::MemoryStorage::default(),
+            10,
+            100,
+        ));
+        (history.clone(), MessagesLayer::new(history))
+    }
+
+    #[test]
+    fn a_command_span_is_stored_as_a_command_record_with_its_exit_code_and_messages() {
+        let (history, layer) = layer_with_history();
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        {
+            let span = tracing::info_span!(
+                target: "laravel::console",
+                "command",
+                command = "orders:sync",
+                process.exit.code = tracing::field::Empty
+            );
+            let _entered = span.enter();
+            tracing::info!("Synced 3 orders");
+            crate::recorder::record(|_, collected| {
+                collected.measures.push(crate::history::Measure {
+                    label: "sync".to_owned(),
+                    start_ms: 0.0,
+                    duration_ms: 1.0,
+                    params: Vec::new(),
+                })
+            });
+            span.record("process.exit.code", 2);
+        }
+
+        let record = history.latest().unwrap().unwrap();
+        assert_eq!(record.kind, crate::history::RecordKind::Command);
+        assert_eq!(record.method, "CLI");
+        assert_eq!(record.uri, "orders:sync");
+        assert_eq!(record.status, 2);
+        assert_eq!(record.messages[0].message, "Synced 3 orders");
+        assert_eq!(record.measures[0].label, "sync");
+    }
+
+    #[test]
+    fn a_failed_job_span_is_stored_as_a_failed_job_with_its_queue_details() {
+        let (history, layer) = layer_with_history();
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        {
+            let span = tracing::info_span!(
+                target: "laravel::queue",
+                "job",
+                id = "abc",
+                job = "app::jobs::SendInvoice",
+                queue = "default",
+                otel.status_code = tracing::field::Empty
+            );
+            let _entered = span.enter();
+            span.record("otel.status_code", "ERROR");
+        }
+
+        let record = history.latest().unwrap().unwrap();
+        assert_eq!(record.kind, crate::history::RecordKind::Job);
+        assert_eq!(record.uri, "app::jobs::SendInvoice");
+        assert_eq!(record.status, 1);
+        assert!(record.details.contains(&("queue".to_owned(), "default".to_owned())));
+    }
+
+    #[test]
+    fn the_debugbar_commands_and_other_spans_are_not_recorded() {
+        let (history, layer) = layer_with_history();
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        tracing::info_span!(target: "laravel::console", "command", command = "debugbar:find").in_scope(|| {});
+        tracing::info_span!("command", command = "orders:sync").in_scope(|| {});
+
+        assert!(history.latest().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn excluded_views_are_not_recorded() {
+        let layer = MessagesLayer::default().excluding_views(&["vendor.".to_owned()]);
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        let recorder = Arc::new(Recorder::with_active(true));
+
+        recorder
+            .clone()
+            .scope(async {
+                tracing::debug!(target: "laravel::view", view = "vendor.mail", duration_ms = 1.0, "View rendered");
+                tracing::debug!(target: "laravel::view", view = "welcome", duration_ms = 1.0, "View rendered");
+            })
+            .await;
+
+        let activity = recorder.take().activity;
+        assert_eq!(activity.len(), 1);
+        assert!(activity[0].fields.contains(&("view".to_owned(), "welcome".to_owned())));
+    }
+}
