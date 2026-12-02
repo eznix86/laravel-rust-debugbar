@@ -2,7 +2,7 @@
 
 ![The Timeline tab, with cache, HTTP and view bars nested under the request](docs/timeline.png)
 
-A debug bar for Laravel for Rust. It shows what each request, command and job did, right in your browser. [FEATURES.md](FEATURES.md) lists what it covers.
+A debug bar for Laravel for Rust. It shows what each request, command and job did, right in your browser.
 
 ![The debug bar open on the Queries tab, over the Laravel welcome page](docs/screenshot.png)
 
