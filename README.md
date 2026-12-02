@@ -6,6 +6,8 @@ A debug bar for Laravel for Rust applications. It shows each request, console co
 
 `FEATURES.md` compares it, feature by feature, with Laravel Debugbar for PHP.
 
+![The Timeline tab, with cache, HTTP and view bars nested under the request](docs/timeline.png)
+
 ## Installation
 
 Add the crate:
