@@ -21,6 +21,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 
 [features]
+default = ["postgres"]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+sqlite = ["laravel-rust/database-sqlite"]
 sqlite-storage = ["dep:rusqlite"]
 redis-storage = ["dep:redis"]
 
