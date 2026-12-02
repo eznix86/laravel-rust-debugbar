@@ -1,4 +1,4 @@
-# laravel-rust-debugbar
+# Debugbar for Laravel Rust
 
 ![The debug bar open on the Queries tab, over the Laravel welcome page](docs/screenshot.png)
 
