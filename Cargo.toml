@@ -5,7 +5,7 @@ edition = "2024"
 description = "A debug bar for Laravel for Rust applications: requests, queries, logs, timeline, and Inertia visits."
 license = "MIT"
 repository = "https://github.com/eznix86/laravel-rust-debugbar"
-include = ["src/**", "resources/assets/**", "Cargo.toml", "README.md"]
+include = ["src/**", "resources/assets/**", "Cargo.toml", "README.md", "LICENSE"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false }
