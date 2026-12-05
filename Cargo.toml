@@ -9,8 +9,8 @@ include = ["src/**", "resources/assets/**", "Cargo.toml", "README.md", "LICENSE"
 
 [dependencies]
 axum = { version = "0.8", default-features = false }
-laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
-laravel_http = { package = "laravel-rust-http", version = "0.1", default-features = false }
+laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
+laravel_http = { package = "laravel-rust-http", version = "0.2", default-features = false }
 libc = "0.2"
 redis = { version = "1.8", optional = true, default-features = false }
 rusqlite = { version = "0.43", optional = true }
@@ -29,5 +29,5 @@ sqlite-storage = ["dep:rusqlite"]
 redis-storage = ["dep:redis"]
 
 [dev-dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database-sqlite", "database-mysql"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database-sqlite", "database-mysql"] }
 tokio = { version = "1", features = ["macros", "rt"] }
