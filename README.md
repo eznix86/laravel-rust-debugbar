@@ -34,6 +34,14 @@ Application::configure()
     })
 ```
 
+To see the memory each request uses, wrap your global allocator in `src/main.rs`. Without it, the bar shows the peak memory of the whole process.
+
+```rust
+#[global_allocator]
+static ALLOCATOR: laravel_rust_debugbar::CountingAllocator<std::alloc::System> =
+    laravel_rust_debugbar::CountingAllocator::new(std::alloc::System);
+```
+
 The bar shows when `APP_DEBUG=true` and `APP_ENV` is not `production` or `testing`. Its history can only be read from local and private addresses unless you change `DEBUGBAR_OPEN_STORAGE`. Never turn it on in production.
 
 ## Settings
@@ -164,7 +172,7 @@ debugbar::add_collector(SlowRequests);
 ## Limits
 
 - Query values show as their type, such as `<Option<&str>>`, unless the query binds them with `bind_visible`.
-- Memory is the process's peak, not the request's own use.
+- Request memory counts what the request's own task allocates. Work in tasks it spawns is not counted.
 - Some features need data that Laravel for Rust does not expose yet, such as cache values, mail bodies, gate checks and dispatched events. The [issues](https://github.com/eznix86/laravel-rust-debugbar/issues) list them, with the framework change each one needs.
 
 ## License

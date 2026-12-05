@@ -109,6 +109,13 @@ pub fn extra_routes(route: &mut laravel::routing::Router) {
     route.get("/session", session);
     route.get("/person", person);
     route.get("/stream", stream);
+    route.get("/allocate", allocate);
+}
+
+pub async fn allocate() -> String {
+    let buffer = vec![1_u8; 8 * 1024 * 1024];
+    tokio::task::yield_now().await;
+    buffer.iter().map(|byte| u64::from(*byte)).sum::<u64>().to_string()
 }
 
 pub async fn stream() -> laravel::http::Response {

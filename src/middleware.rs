@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::DebugbarConfig;
 use crate::history::{History, RecordKind, RequestRecord, now_ms, wildcard};
+use crate::memory::{self, Measured, Usage};
 use crate::recorder::{Recorder, in_request, milliseconds};
 use crate::routing::MatchedRoute;
 use crate::streaming::OnEnd;
@@ -199,7 +200,12 @@ impl Middleware for CollectRequests {
         let (request, request_body) = self.body(request).await?;
 
         let recorder = Arc::new(Recorder::with_active(self.active));
-        let response = recorder.clone().scope(next.run(request)).await;
+        let usage = memory::installed().then(|| Arc::new(Usage::default()));
+        let running = recorder.clone().scope(next.run(request));
+        let response = match &usage {
+            Some(usage) => Measured::new(running, usage.clone()).await,
+            None => running.await,
+        };
         let duration_ms = milliseconds(recorder.elapsed());
         if !recorder.is_active() {
             return Ok(response);
@@ -287,6 +293,7 @@ impl Middleware for CollectRequests {
             cookies,
             environment: Some(self.environment()),
             memory_peak_bytes: peak_memory(),
+            memory_request_peak_bytes: usage.map(|usage| usage.peak()),
             ..RequestRecord::new(id, RecordKind::Request, method, uri)
         };
         let history = self.history.clone();

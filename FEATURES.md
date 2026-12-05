@@ -228,7 +228,7 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | --- | --- | --- | --- |
 | Framework version, environment, locale | partial | S | `environment`: version, app name, env, debug, URL; no locale in config |
 | Config values, masked | done | S | `DEBUGBAR_COLLECT_CONFIG`, `GET {prefix}/config` |
-| Peak memory | partial | S | `memory_peak_bytes`: process peak, not per request |
+| Peak memory | done | S | `memory_request_peak_bytes` with `CountingAllocator`, else the process peak |
 
 ## Storage and CLI
 

@@ -2,6 +2,7 @@ mod api;
 mod commands;
 mod config;
 mod history;
+mod memory;
 mod messages;
 mod middleware;
 mod queries;
@@ -29,6 +30,7 @@ pub use config::DebugbarConfig;
 pub use history::{
     Activity, ActivityKind, Filter, History, Measure, Message, Query, RecordKind, RequestRecord, RequestSummary,
 };
+pub use memory::CountingAllocator;
 pub use messages::MessagesLayer;
 pub use middleware::{CollectRequests, CollectSession};
 pub use recorder::{measure, measure_with};
