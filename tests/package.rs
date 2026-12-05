@@ -445,3 +445,18 @@ async fn a_request_records_the_middleware_of_its_route(app: Application) {
         "{middleware:?}"
     );
 }
+
+#[laravel::test(app = create)]
+async fn a_streamed_response_is_recorded_once_its_body_ends(app: Application) {
+    let response = app.get("/stream").await;
+    assert_eq!(response.text(), "chunk 0;chunk 1;");
+    let id = response.header("x-debugbar-id").unwrap().to_owned();
+
+    let record = app.get(format!("/_debugbar/requests/{id}")).await.assert_ok().json();
+
+    assert!(
+        record["duration_ms"].as_f64().unwrap() >= 120.0,
+        "{}",
+        record["duration_ms"]
+    );
+}

@@ -108,6 +108,19 @@ pub fn extra_routes(route: &mut laravel::routing::Router) {
     route.get("/remember", remember);
     route.get("/session", session);
     route.get("/person", person);
+    route.get("/stream", stream);
+}
+
+pub async fn stream() -> laravel::http::Response {
+    let chunks = futures_util::stream::unfold(0, |sent| async move {
+        if sent == 2 {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        Some((Ok::<_, std::io::Error>(format!("chunk {sent};")), sent + 1))
+    });
+
+    laravel::http::Response::from_http(axum::http::Response::new(axum::body::Body::from_stream(chunks)))
 }
 
 pub async fn person() -> laravel::Result<&'static str> {

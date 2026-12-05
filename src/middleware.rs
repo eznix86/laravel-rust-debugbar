@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, HttpBody, to_bytes};
 use axum::http::HeaderMap;
 use laravel::http::{HeaderValue, Middleware, Next, Request, Response, header};
 use laravel::session::Session;
@@ -11,6 +11,7 @@ use crate::config::DebugbarConfig;
 use crate::history::{History, RecordKind, RequestRecord, now_ms, wildcard};
 use crate::recorder::{Recorder, in_request, milliseconds};
 use crate::routing::MatchedRoute;
+use crate::streaming::OnEnd;
 
 const MASK: &str = "••••••";
 const STACK_COOKIE: &str = "laravel_debugbar_stack";
@@ -211,6 +212,7 @@ impl Middleware for CollectRequests {
         let response_headers = self.headers(&parts.headers);
         parts.headers.insert("x-debugbar-id", HeaderValue::from(id));
 
+        let streamed = matches!(kind, Kind::Other) && body.size_hint().exact().is_none();
         let (body, page) = match kind {
             Kind::Other => (body, None),
             Kind::Html | Kind::InertiaJson => {
@@ -287,9 +289,22 @@ impl Middleware for CollectRequests {
             memory_peak_bytes: peak_memory(),
             ..RequestRecord::new(id, RecordKind::Request, method, uri)
         };
-        if let Err(error) = self.history.store(record, collected) {
-            tracing::warn!(target: "laravel_rust_debugbar", %error, "The debugbar couldn't store a request");
-        }
+        let history = self.history.clone();
+        let store = move |record: RequestRecord| {
+            if let Err(error) = history.store(record, collected) {
+                tracing::warn!(target: "laravel_rust_debugbar", %error, "The debugbar couldn't store a request");
+            }
+        };
+        let body = if streamed {
+            let mut record = record;
+            Body::new(OnEnd::new(body, move || {
+                record.duration_ms = milliseconds(recorder.elapsed());
+                store(record);
+            }))
+        } else {
+            store(record);
+            body
+        };
 
         Ok(Response::from_http(axum::http::Response::from_parts(parts, body)))
     }
