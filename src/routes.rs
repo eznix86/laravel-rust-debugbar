@@ -256,7 +256,7 @@ pub async fn clockwork(
             "end": started + (measure.start_ms + measure.duration_ms) / 1000.0,
             "duration": measure.duration_ms,
         })).collect::<Vec<_>>(),
-        "memoryUsage": record.memory_peak_bytes,
+        "memoryUsage": record.memory_request_peak_bytes.or(record.memory_peak_bytes),
     })))
 }
 

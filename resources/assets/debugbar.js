@@ -131,6 +131,8 @@
 
     const megabytes = (bytes) => `${(bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0)} MB`;
 
+    const size = (bytes) => (bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : megabytes(bytes));
+
     const ms = (value) => (value >= 1000 ? `${(value / 1000).toFixed(2)}s` : `${value.toFixed(value < 10 ? 2 : 0)}ms`);
 
     const statusClass = (status) => (status >= 500 ? 'is-error' : status >= 400 ? 'is-warning' : 'is-ok');
@@ -408,7 +410,9 @@
             ${record.route && record.route !== record.uri ? `<span class="dbb-route" title="Route">${escape(record.route)}</span>` : ''}
             <span class="dbb-dot">/</span>
             <span class="dbb-meta-time">${ms(record.duration_ms)}</span>
-            ${record.memory_peak_bytes ? `<span class="dbb-meta-memory" title="Peak memory"><span class="dbb-dot">/</span> ${megabytes(record.memory_peak_bytes)}</span>` : ''}`;
+            ${record.memory_request_peak_bytes != null
+                ? `<span class="dbb-meta-memory" title="Request memory"><span class="dbb-dot">/</span> ${size(record.memory_request_peak_bytes)}</span>`
+                : record.memory_peak_bytes ? `<span class="dbb-meta-memory" title="Peak memory"><span class="dbb-dot">/</span> ${megabytes(record.memory_peak_bytes)}</span>` : ''}`;
     }
 
     function picker(record) {
@@ -726,6 +730,7 @@
             [http ? 'Status' : 'Exit code', `<span class="dbb-status ${statusOf(record)}">${record.status}</span>`],
             ['Started', record.time_ms ? `${escape(new Date(record.time_ms).toLocaleString())}` : '-'],
             ['Duration', ms(record.duration_ms)],
+            ...(record.memory_request_peak_bytes != null ? [['Request memory', size(record.memory_request_peak_bytes)]] : []),
             ...(record.memory_peak_bytes ? [['Peak memory', megabytes(record.memory_peak_bytes)]] : []),
             ...(record.user ? [['Auth', record.user.guest ? 'Guest' : `<span class="dbb-mono">${escape(record.user.column ?? 'id')} = ${escape(record.user.id)}</span>`]] : []),
             ...(http ? [['IP', record.ip ? `<span class="dbb-mono">${escape(record.ip)}</span>` : '-']] : []),

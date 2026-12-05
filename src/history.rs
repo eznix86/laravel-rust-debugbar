@@ -145,6 +145,8 @@ pub struct RequestRecord {
     pub environment: Option<Value>,
     #[serde(default)]
     pub memory_peak_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_request_peak_bytes: Option<u64>,
     pub queries: Vec<Query>,
     #[serde(default)]
     pub queries_excluded: usize,
@@ -182,6 +184,7 @@ impl RequestRecord {
             user: None,
             environment: None,
             memory_peak_bytes: None,
+            memory_request_peak_bytes: None,
             queries: Vec::new(),
             queries_excluded: 0,
             messages: Vec::new(),
@@ -313,6 +316,7 @@ impl History {
         }
         if off("memory") {
             record.memory_peak_bytes = None;
+            record.memory_request_peak_bytes = None;
         }
         if off("route") {
             record.route = None;
