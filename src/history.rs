@@ -422,6 +422,10 @@ impl History {
         Ok(self.storage.clear().await?)
     }
 
+    pub fn annotations(&self) -> Option<&dyn crate::annotations::AnnotationStore> {
+        self.storage.annotation_store()
+    }
+
     fn flag(&self, mut queries: Vec<Query>) -> Vec<Query> {
         let mut seen: HashMap<(String, Vec<String>), usize> = HashMap::new();
 

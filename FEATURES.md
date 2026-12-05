@@ -264,3 +264,22 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | `add_error` | done | S |  |
 | Custom collector | done | S | `Collector` trait |
 | Enable and disable at runtime | done | S | `enable()`, `disable()` |
+
+## Annotations
+
+| Feature | Status | Side | Note |
+| --- | --- | --- | --- |
+| Annotate button and element picker | done | UI | hover highlights the element, click opens the note, Escape leaves |
+| Note popup and numbered markers | done | UI | a marker reopens its note to edit, resolve or delete; it follows its element by text when the page changes, and the tab says when the element is gone |
+| Annotations tab | done | UI | list, resolve, reopen, copy, delete |
+| Copy as markdown | done | S, UI | one annotation or all pending ones, the same text as the CLI |
+| Annotation API | done | S | `GET`, `POST`, `PATCH`, `DELETE` on `/_debugbar/annotations`, local and private IPs only |
+| Annotation store | done | S | file, memory, database, SQLite and Redis storage, through `AnnotationStore`; clearing the history keeps them; file storage locks the file, so the server and the CLI never lose a save |
+| Request, page file and view of the page | done | S | from the record of the page |
+| Vue and Svelte component file | done | UI | dev builds |
+| React component file | done | UI | dev builds: the fiber's debug stack (React 19) or `_debugSource` (React 18) |
+| `debugbar:annotations` | done | S | `--all`, `--json` |
+| `debugbar:annotations:resolve <id>` | done | S | `all` resolves every pending one |
+| `debugbar:annotations:watch` | done | S | `--json`, `--interval` in seconds, stops on Ctrl+C |
+| `debugbar:skills` | done | S | prints a skill file for AI agents |
+| Screenshot of the element | todo | UI | `getDisplayMedia` asks for permission on each capture |

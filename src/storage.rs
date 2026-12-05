@@ -4,6 +4,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
+use crate::annotations::{Annotation, AnnotationStore};
 use crate::history::{RequestRecord, RequestSummary};
 
 #[async_trait::async_trait]
@@ -17,6 +18,10 @@ pub trait Storage: Send + Sync {
     async fn clear(&self) -> io::Result<()>;
 
     async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()>;
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        None
+    }
 }
 
 static CUSTOM: std::sync::OnceLock<std::sync::Arc<dyn Storage>> = std::sync::OnceLock::new();
@@ -50,6 +55,10 @@ impl<T: Storage + ?Sized> Storage for Box<T> {
     async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
         (**self).prune(keep, oldest).await
     }
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        (**self).annotation_store()
+    }
 }
 
 #[async_trait::async_trait]
@@ -73,11 +82,16 @@ impl<T: Storage + ?Sized> Storage for std::sync::Arc<T> {
     async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
         (**self).prune(keep, oldest).await
     }
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        (**self).annotation_store()
+    }
 }
 
 #[derive(Default)]
 pub struct MemoryStorage {
     records: Mutex<VecDeque<RequestRecord>>,
+    annotations: Mutex<Vec<Annotation>>,
 }
 
 #[async_trait::async_trait]
@@ -107,6 +121,44 @@ impl Storage for MemoryStorage {
         }
         Ok(())
     }
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        Some(self)
+    }
+}
+
+#[async_trait::async_trait]
+impl AnnotationStore for MemoryStorage {
+    async fn annotations(&self) -> io::Result<Vec<Annotation>> {
+        Ok(lock(&self.annotations).clone())
+    }
+
+    async fn save_annotation(&self, annotation: &Annotation) -> io::Result<()> {
+        upsert(&mut lock(&self.annotations), annotation);
+        Ok(())
+    }
+
+    async fn delete_annotation(&self, id: u64) -> io::Result<bool> {
+        Ok(remove(&mut lock(&self.annotations), id))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn upsert(annotations: &mut Vec<Annotation>, annotation: &Annotation) {
+    match annotations.iter_mut().find(|kept| kept.id == annotation.id) {
+        Some(kept) => *kept = annotation.clone(),
+        None => annotations.push(annotation.clone()),
+    }
+    annotations.sort_by_key(|annotation| annotation.id);
+}
+
+fn remove(annotations: &mut Vec<Annotation>, id: u64) -> bool {
+    let before = annotations.len();
+    annotations.retain(|annotation| annotation.id != id);
+    annotations.len() != before
 }
 
 impl MemoryStorage {
@@ -134,6 +186,40 @@ impl FileStorage {
 
     fn record(&self, id: u64) -> PathBuf {
         self.directory.join(format!("{id}.json"))
+    }
+
+    fn annotations_file(&self) -> PathBuf {
+        self.directory.join(ANNOTATIONS_FILE)
+    }
+
+    fn read_annotations(&self) -> io::Result<Vec<Annotation>> {
+        match fs::read(self.annotations_file()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} is not valid JSON: {error}", self.annotations_file().display()),
+                )
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn change_annotations<T>(&self, change: impl FnOnce(&mut Vec<Annotation>) -> T) -> io::Result<T> {
+        let _writing = lock(&self.writing);
+        fs::create_dir_all(&self.directory)?;
+        let other_processes = fs::File::create(self.directory.join("annotations.lock"))?;
+        other_processes.lock()?;
+        let mut annotations = self.read_annotations()?;
+        let changed = change(&mut annotations);
+        let temporary = self
+            .directory
+            .join(format!("{ANNOTATIONS_FILE}.{}.tmp", std::process::id()));
+        fs::write(&temporary, serde_json::to_vec(&annotations)?)?;
+        fs::rename(&temporary, self.annotations_file()).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })?;
+        Ok(changed)
     }
 
     fn oldest_first(&self) -> io::Result<Vec<RequestSummary>> {
@@ -182,11 +268,23 @@ impl Storage for FileStorage {
     }
 
     async fn clear(&self) -> io::Result<()> {
-        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        match fs::remove_dir_all(&self.directory) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        let _writing = lock(&self.writing);
+        let entries = match fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with("annotations.") {
+                continue;
+            }
+            match entry.file_type()?.is_dir() {
+                true => fs::remove_dir_all(entry.path())?,
+                false => fs::remove_file(entry.path())?,
+            }
         }
+        Ok(())
     }
 
     async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
@@ -210,6 +308,29 @@ impl Storage for FileStorage {
         let temporary = self.directory.join("index.jsonl.tmp");
         fs::write(&temporary, index)?;
         fs::rename(temporary, self.index())
+    }
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        Some(self)
+    }
+}
+
+const ANNOTATIONS_FILE: &str = "annotations.json";
+
+#[async_trait::async_trait]
+impl AnnotationStore for FileStorage {
+    async fn annotations(&self) -> io::Result<Vec<Annotation>> {
+        let mut annotations = self.read_annotations()?;
+        annotations.sort_by_key(|annotation| annotation.id);
+        Ok(annotations)
+    }
+
+    async fn save_annotation(&self, annotation: &Annotation) -> io::Result<()> {
+        self.change_annotations(|annotations| upsert(annotations, annotation))
+    }
+
+    async fn delete_annotation(&self, id: u64) -> io::Result<bool> {
+        self.change_annotations(|annotations| remove(annotations, id))
     }
 }
 
@@ -276,6 +397,51 @@ impl Storage for DatabaseStorage {
             .map_err(database_error)?;
         Ok(())
     }
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        Some(self)
+    }
+}
+
+#[async_trait::async_trait]
+impl AnnotationStore for DatabaseStorage {
+    async fn annotations(&self) -> io::Result<Vec<Annotation>> {
+        in_application()?;
+        laravel::db::query!("SELECT annotation FROM debugbar_annotations ORDER BY id")
+            .select_as::<String>()
+            .await
+            .map_err(database_error)?
+            .iter()
+            .map(|annotation| serde_json::from_str(annotation).map_err(io::Error::from))
+            .collect()
+    }
+
+    async fn save_annotation(&self, annotation: &Annotation) -> io::Result<()> {
+        in_application()?;
+        let id = annotation.id as i64;
+        let data = serde_json::to_string(annotation)?;
+        let updated = laravel::db::query!("UPDATE debugbar_annotations SET annotation = {data} WHERE id = {id}")
+            .update()
+            .await
+            .map_err(database_error)?;
+        if updated == 0 {
+            laravel::db::query!("INSERT INTO debugbar_annotations (id, annotation) VALUES ({id}, {data})")
+                .insert()
+                .await
+                .map_err(database_error)?;
+        }
+        Ok(())
+    }
+
+    async fn delete_annotation(&self, id: u64) -> io::Result<bool> {
+        in_application()?;
+        let id = id as i64;
+        let deleted = laravel::db::query!("DELETE FROM debugbar_annotations WHERE id = {id}")
+            .delete()
+            .await
+            .map_err(database_error)?;
+        Ok(deleted > 0)
+    }
 }
 
 fn in_application() -> io::Result<()> {
@@ -308,6 +474,10 @@ impl SqliteStorage {
                      id INTEGER PRIMARY KEY,
                      summary TEXT NOT NULL,
                      record TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS debugbar_annotations (
+                     id INTEGER PRIMARY KEY,
+                     annotation TEXT NOT NULL
                  );",
             )
             .map_err(io::Error::other)?;
@@ -383,6 +553,44 @@ impl Storage for SqliteStorage {
             )
             .map_err(io::Error::other)?;
         Ok(())
+    }
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        Some(self)
+    }
+}
+
+#[cfg(feature = "sqlite-storage")]
+#[async_trait::async_trait]
+impl AnnotationStore for SqliteStorage {
+    async fn annotations(&self) -> io::Result<Vec<Annotation>> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT annotation FROM debugbar_annotations ORDER BY id")
+            .map_err(io::Error::other)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(io::Error::other)?;
+        rows.map(|row| Ok(serde_json::from_str(&row.map_err(io::Error::other)?)?))
+            .collect()
+    }
+
+    async fn save_annotation(&self, annotation: &Annotation) -> io::Result<()> {
+        self.connection()
+            .execute(
+                "INSERT OR REPLACE INTO debugbar_annotations (id, annotation) VALUES (?1, ?2)",
+                rusqlite::params![annotation.id as i64, serde_json::to_string(annotation)?],
+            )
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    async fn delete_annotation(&self, id: u64) -> io::Result<bool> {
+        let deleted = self
+            .connection()
+            .execute("DELETE FROM debugbar_annotations WHERE id = ?1", [id as i64])
+            .map_err(io::Error::other)?;
+        Ok(deleted > 0)
     }
 }
 
@@ -529,6 +737,46 @@ impl Storage for RedisStorage {
             self.forget(connection, &ids)
         })
     }
+
+    fn annotation_store(&self) -> Option<&dyn AnnotationStore> {
+        Some(self)
+    }
+}
+
+#[cfg(feature = "redis-storage")]
+#[async_trait::async_trait]
+impl AnnotationStore for RedisStorage {
+    async fn annotations(&self) -> io::Result<Vec<Annotation>> {
+        let stored: Vec<String> =
+            self.run(|connection| redis::cmd("HVALS").arg(self.key("annotations")).query(connection))?;
+        let mut annotations = stored
+            .iter()
+            .map(|annotation| serde_json::from_str(annotation).map_err(io::Error::from))
+            .collect::<io::Result<Vec<Annotation>>>()?;
+        annotations.sort_by_key(|annotation| annotation.id);
+        Ok(annotations)
+    }
+
+    async fn save_annotation(&self, annotation: &Annotation) -> io::Result<()> {
+        let data = serde_json::to_string(annotation)?;
+        self.run(|connection| {
+            redis::cmd("HSET")
+                .arg(self.key("annotations"))
+                .arg(annotation.id)
+                .arg(data)
+                .exec(connection)
+        })
+    }
+
+    async fn delete_annotation(&self, id: u64) -> io::Result<bool> {
+        let deleted: u64 = self.run(|connection| {
+            redis::cmd("HDEL")
+                .arg(self.key("annotations"))
+                .arg(id)
+                .query(connection)
+        })?;
+        Ok(deleted > 0)
+    }
 }
 
 #[cfg(test)]
@@ -654,6 +902,110 @@ mod tests {
 
         storage.clear().await.unwrap();
         assert!(storage.summaries().await.unwrap().is_empty());
+    }
+
+    fn annotation(id: u64, note: &str) -> crate::annotations::Annotation {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "status": "pending", "created_ms": 0, "resolved_ms": null, "note": note,
+            "url": "", "path": "/", "selector": "main", "element": { "tag": "main", "text": "", "id": null, "classes": [] },
+            "request_id": null, "request": null, "view_file": null, "page_file": null, "component": null,
+        }))
+        .unwrap()
+    }
+
+    async fn keeps_annotations_through_pruning_and_clearing(storage: &dyn Storage) {
+        let store = storage.annotation_store().unwrap();
+        for saved in [
+            annotation(2, "second"),
+            annotation(1, "first"),
+            annotation(2, "second, edited"),
+        ] {
+            store.save_annotation(&saved).await.unwrap();
+        }
+        storage.save(&record(1)).await.unwrap();
+        storage.prune(0, u64::MAX).await.unwrap();
+        storage.clear().await.unwrap();
+
+        let notes: Vec<String> = store
+            .annotations()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|kept| kept.note)
+            .collect();
+        assert_eq!(notes, ["first", "second, edited"]);
+        assert!(store.delete_annotation(1).await.unwrap());
+        assert!(!store.delete_annotation(1).await.unwrap());
+        assert_eq!(store.annotations().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn memory_and_file_storage_keep_annotations_through_pruning_and_clearing() {
+        let directory = directory();
+        keeps_annotations_through_pruning_and_clearing(&MemoryStorage::default()).await;
+        keeps_annotations_through_pruning_and_clearing(&FileStorage::new(&directory)).await;
+
+        let mut leftovers: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        leftovers.sort();
+        assert_eq!(leftovers, ["annotations.json", "annotations.lock"]);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "sqlite-storage")]
+    #[tokio::test]
+    async fn sqlite_storage_keeps_annotations_through_pruning_and_clearing() {
+        let path = directory().with_extension("sqlite");
+        keeps_annotations_through_pruning_and_clearing(&super::SqliteStorage::open(&path).unwrap()).await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn two_processes_saving_annotations_lose_none() {
+        let directory = directory();
+        let writers: Vec<_> = (1..=40)
+            .map(|id| {
+                let directory = directory.clone();
+                std::thread::spawn(move || {
+                    let storage = FileStorage::new(directory);
+                    futures_util::FutureExt::now_or_never(
+                        storage
+                            .annotation_store()
+                            .unwrap()
+                            .save_annotation(&annotation(id, "note")),
+                    )
+                    .unwrap()
+                    .unwrap();
+                })
+            })
+            .collect();
+        writers.into_iter().for_each(|writer| writer.join().unwrap());
+
+        let storage = FileStorage::new(&directory);
+        let saved = futures_util::FutureExt::now_or_never(storage.annotation_store().unwrap().annotations())
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.len(), 40);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_annotations_file_is_never_overwritten() {
+        let directory = directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("annotations.json");
+        let damaged = r#"[{"id": 1, "note": "half written"#;
+        std::fs::write(&file, damaged).unwrap();
+        let storage = FileStorage::new(&directory);
+        let store = storage.annotation_store().unwrap();
+
+        assert!(store.annotations().await.is_err());
+        assert!(store.save_annotation(&annotation(2, "new")).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[tokio::test]

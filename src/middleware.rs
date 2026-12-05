@@ -155,6 +155,7 @@ impl CollectRequests {
                 "explain": self.settings.explain,
                 "query_result": self.settings.show_query_result,
                 "timeline_queries": self.settings.timeline_queries,
+                "annotations": self.history.annotations().is_some(),
             },
         })
     }
