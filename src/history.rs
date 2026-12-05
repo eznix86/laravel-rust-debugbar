@@ -1,7 +1,11 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use futures_util::FutureExt as _;
+use laravel::context::Context;
+use laravel_http::context::Internals as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -368,7 +372,7 @@ impl History {
         }
     }
 
-    pub fn store(&self, mut record: RequestRecord, collected: Collected) -> laravel::Result<RequestRecord> {
+    pub async fn store(&self, mut record: RequestRecord, collected: Collected) -> laravel::Result<RequestRecord> {
         let recorded = collected.queries.len();
         record.queries = self.flag(collected.queries);
         record.queries_excluded = collected.queries_excluded + recorded - record.queries.len();
@@ -385,27 +389,28 @@ impl History {
         }
 
         self.strip(&mut record);
-        self.storage.save(&record)?;
-        self.storage.prune(self.capacity, self.oldest_kept_id())?;
+        self.storage.save(&record).await?;
+        self.storage.prune(self.capacity, self.oldest_kept_id()).await?;
 
         Ok(record)
     }
 
-    pub fn find(&self, id: u64) -> laravel::Result<Option<RequestRecord>> {
-        Ok(self.storage.find(id)?)
+    pub async fn find(&self, id: u64) -> laravel::Result<Option<RequestRecord>> {
+        Ok(self.storage.find(id).await?)
     }
 
-    pub fn latest(&self) -> laravel::Result<Option<RequestRecord>> {
-        match self.storage.summaries()?.first() {
-            Some(summary) => self.find(summary.id),
+    pub async fn latest(&self) -> laravel::Result<Option<RequestRecord>> {
+        match self.storage.summaries().await?.first() {
+            Some(summary) => self.find(summary.id).await,
             None => Ok(None),
         }
     }
 
-    pub fn summaries(&self, filter: &Filter) -> laravel::Result<Vec<RequestSummary>> {
+    pub async fn summaries(&self, filter: &Filter) -> laravel::Result<Vec<RequestSummary>> {
         Ok(self
             .storage
-            .summaries()?
+            .summaries()
+            .await?
             .into_iter()
             .filter(|summary| filter.matches(summary))
             .skip(filter.offset)
@@ -413,8 +418,8 @@ impl History {
             .collect())
     }
 
-    pub fn clear(&self) -> laravel::Result<()> {
-        Ok(self.storage.clear()?)
+    pub async fn clear(&self) -> laravel::Result<()> {
+        Ok(self.storage.clear().await?)
     }
 
     fn flag(&self, mut queries: Vec<Query>) -> Vec<Query> {
@@ -435,6 +440,41 @@ impl History {
 
         queries
     }
+}
+
+pub fn store_soon(app: Option<Context>, history: Arc<History>, record: RequestRecord, collected: Collected) {
+    let mut storing = Box::pin(async move { history.store(record, collected).await.map(drop) });
+    let Some(app) = app else {
+        match (&mut storing).now_or_never() {
+            Some(Err(error)) => warn_unstored(&error),
+            Some(Ok(())) => {}
+            None => tracing::warn!(
+                target: "laravel_rust_debugbar",
+                "The debugbar couldn't store a record outside the application"
+            ),
+        }
+        return;
+    };
+
+    app.sync_scope(|| match (&mut storing).now_or_never() {
+        Some(Err(error)) => warn_unstored(&error),
+        Some(Ok(())) => {}
+        None => {
+            let later = laravel::task::background(async move {
+                if let Err(error) = storing.await {
+                    warn_unstored(&error);
+                }
+                Ok(())
+            });
+            if let Err(error) = later {
+                warn_unstored(&error);
+            }
+        }
+    });
+}
+
+pub fn warn_unstored(error: &laravel::Error) {
+    tracing::warn!(target: "laravel_rust_debugbar", %error, "The debugbar couldn't store a record");
 }
 
 pub fn now_ms() -> u64 {
@@ -474,11 +514,12 @@ mod tests {
     use crate::recorder::Collected;
     use crate::storage::{MemoryStorage, Storage};
 
-    #[test]
-    fn records_older_than_the_history_hours_are_dropped_on_the_next_store() {
+    #[tokio::test]
+    async fn records_older_than_the_history_hours_are_dropped_on_the_next_store() {
         let storage = std::sync::Arc::new(MemoryStorage::default());
         storage
             .save(&RequestRecord::new(1, RecordKind::Request, "GET", "/old"))
+            .await
             .unwrap();
 
         let kept = History::new(storage.clone(), 50, 100).max_age_hours(0);
@@ -486,8 +527,9 @@ mod tests {
             RequestRecord::new(kept.next_id(), RecordKind::Request, "GET", "/new"),
             Collected::default(),
         )
+        .await
         .unwrap();
-        assert!(storage.find(1).unwrap().is_some());
+        assert!(storage.find(1).await.unwrap().is_some());
 
         let expiring = History::new(storage.clone(), 50, 100).max_age_hours(24);
         expiring
@@ -495,9 +537,10 @@ mod tests {
                 RequestRecord::new(expiring.next_id(), RecordKind::Request, "GET", "/new"),
                 Collected::default(),
             )
+            .await
             .unwrap();
-        assert!(storage.find(1).unwrap().is_none());
-        assert_eq!(storage.summaries().unwrap().len(), 2);
+        assert!(storage.find(1).await.unwrap().is_none());
+        assert_eq!(storage.summaries().await.unwrap().len(), 2);
     }
 
     #[test]

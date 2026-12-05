@@ -6,16 +6,17 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::history::{RequestRecord, RequestSummary};
 
+#[async_trait::async_trait]
 pub trait Storage: Send + Sync {
-    fn save(&self, record: &RequestRecord) -> io::Result<()>;
+    async fn save(&self, record: &RequestRecord) -> io::Result<()>;
 
-    fn find(&self, id: u64) -> io::Result<Option<RequestRecord>>;
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>>;
 
-    fn summaries(&self) -> io::Result<Vec<RequestSummary>>;
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>>;
 
-    fn clear(&self) -> io::Result<()>;
+    async fn clear(&self) -> io::Result<()>;
 
-    fn prune(&self, keep: usize, oldest: u64) -> io::Result<()>;
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()>;
 }
 
 static CUSTOM: std::sync::OnceLock<std::sync::Arc<dyn Storage>> = std::sync::OnceLock::new();
@@ -28,47 +29,49 @@ pub fn custom() -> Option<std::sync::Arc<dyn Storage>> {
     CUSTOM.get().cloned()
 }
 
+#[async_trait::async_trait]
 impl<T: Storage + ?Sized> Storage for Box<T> {
-    fn save(&self, record: &RequestRecord) -> io::Result<()> {
-        (**self).save(record)
+    async fn save(&self, record: &RequestRecord) -> io::Result<()> {
+        (**self).save(record).await
     }
 
-    fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
-        (**self).find(id)
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
+        (**self).find(id).await
     }
 
-    fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
-        (**self).summaries()
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
+        (**self).summaries().await
     }
 
-    fn clear(&self) -> io::Result<()> {
-        (**self).clear()
+    async fn clear(&self) -> io::Result<()> {
+        (**self).clear().await
     }
 
-    fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
-        (**self).prune(keep, oldest)
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
+        (**self).prune(keep, oldest).await
     }
 }
 
+#[async_trait::async_trait]
 impl<T: Storage + ?Sized> Storage for std::sync::Arc<T> {
-    fn save(&self, record: &RequestRecord) -> io::Result<()> {
-        (**self).save(record)
+    async fn save(&self, record: &RequestRecord) -> io::Result<()> {
+        (**self).save(record).await
     }
 
-    fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
-        (**self).find(id)
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
+        (**self).find(id).await
     }
 
-    fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
-        (**self).summaries()
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
+        (**self).summaries().await
     }
 
-    fn clear(&self) -> io::Result<()> {
-        (**self).clear()
+    async fn clear(&self) -> io::Result<()> {
+        (**self).clear().await
     }
 
-    fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
-        (**self).prune(keep, oldest)
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
+        (**self).prune(keep, oldest).await
     }
 }
 
@@ -77,26 +80,27 @@ pub struct MemoryStorage {
     records: Mutex<VecDeque<RequestRecord>>,
 }
 
+#[async_trait::async_trait]
 impl Storage for MemoryStorage {
-    fn save(&self, record: &RequestRecord) -> io::Result<()> {
+    async fn save(&self, record: &RequestRecord) -> io::Result<()> {
         self.records().push_back(record.clone());
         Ok(())
     }
 
-    fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
         Ok(self.records().iter().find(|record| record.id == id).cloned())
     }
 
-    fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
         Ok(self.records().iter().rev().map(RequestRecord::summary).collect())
     }
 
-    fn clear(&self) -> io::Result<()> {
+    async fn clear(&self) -> io::Result<()> {
         self.records().clear();
         Ok(())
     }
 
-    fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
         let mut records = self.records();
         while records.len() > keep || records.front().is_some_and(|record| record.id < oldest) {
             records.pop_front();
@@ -147,8 +151,9 @@ impl FileStorage {
     }
 }
 
+#[async_trait::async_trait]
 impl Storage for FileStorage {
-    fn save(&self, record: &RequestRecord) -> io::Result<()> {
+    async fn save(&self, record: &RequestRecord) -> io::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         fs::create_dir_all(&self.directory)?;
         fs::write(self.record(record.id), serde_json::to_vec(record)?)?;
@@ -162,7 +167,7 @@ impl Storage for FileStorage {
             .write_all(&line)
     }
 
-    fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
         match fs::read(self.record(id)) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -170,13 +175,13 @@ impl Storage for FileStorage {
         }
     }
 
-    fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
         let mut summaries = self.oldest_first()?;
         summaries.reverse();
         Ok(summaries)
     }
 
-    fn clear(&self) -> io::Result<()> {
+    async fn clear(&self) -> io::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         match fs::remove_dir_all(&self.directory) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -184,7 +189,7 @@ impl Storage for FileStorage {
         }
     }
 
-    fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let summaries = self.oldest_first()?;
         let expired = summaries.iter().take_while(|summary| summary.id < oldest).count();
@@ -206,6 +211,81 @@ impl Storage for FileStorage {
         fs::write(&temporary, index)?;
         fs::rename(temporary, self.index())
     }
+}
+
+#[derive(Default)]
+pub struct DatabaseStorage;
+
+#[async_trait::async_trait]
+impl Storage for DatabaseStorage {
+    async fn save(&self, record: &RequestRecord) -> io::Result<()> {
+        in_application()?;
+        let id = record.id as i64;
+        let summary = serde_json::to_string(&record.summary())?;
+        let data = serde_json::to_string(record)?;
+        laravel::db::query!("INSERT INTO debugbar_records (id, summary, record) VALUES ({id}, {summary}, {data})")
+            .insert()
+            .await
+            .map_err(database_error)?;
+        Ok(())
+    }
+
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
+        in_application()?;
+        let id = id as i64;
+        let data = laravel::db::query!("SELECT record FROM debugbar_records WHERE id = {id}")
+            .select_one_as::<String>()
+            .await
+            .map_err(database_error)?;
+        data.map(|data| serde_json::from_str(&data).map_err(io::Error::from))
+            .transpose()
+    }
+
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
+        in_application()?;
+        laravel::db::query!("SELECT summary FROM debugbar_records ORDER BY id DESC")
+            .select_as::<String>()
+            .await
+            .map_err(database_error)?
+            .iter()
+            .map(|summary| serde_json::from_str(summary).map_err(io::Error::from))
+            .collect()
+    }
+
+    async fn clear(&self) -> io::Result<()> {
+        in_application()?;
+        laravel::db::query!("DELETE FROM debugbar_records")
+            .delete()
+            .await
+            .map_err(database_error)?;
+        Ok(())
+    }
+
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
+        in_application()?;
+        let skipped = keep.saturating_sub(1) as i64;
+        let newest_kept =
+            laravel::db::query!("SELECT id FROM debugbar_records ORDER BY id DESC LIMIT 1 OFFSET {skipped}")
+                .scalar::<i64>()
+                .await
+                .map_err(database_error)?;
+        let oldest = (oldest as i64).max(if keep == 0 { i64::MAX } else { newest_kept.unwrap_or(0) });
+        laravel::db::query!("DELETE FROM debugbar_records WHERE id < {oldest}")
+            .delete()
+            .await
+            .map_err(database_error)?;
+        Ok(())
+    }
+}
+
+fn in_application() -> io::Result<()> {
+    laravel::context::Context::current()
+        .map(drop)
+        .ok_or_else(|| io::Error::other("the database storage only works inside the application"))
+}
+
+fn database_error(error: laravel::Error) -> io::Error {
+    io::Error::other(error.to_string())
 }
 
 #[cfg(feature = "sqlite-storage")]
@@ -243,8 +323,9 @@ impl SqliteStorage {
 }
 
 #[cfg(feature = "sqlite-storage")]
+#[async_trait::async_trait]
 impl Storage for SqliteStorage {
-    fn save(&self, record: &RequestRecord) -> io::Result<()> {
+    async fn save(&self, record: &RequestRecord) -> io::Result<()> {
         let summary = serde_json::to_string(&record.summary())?;
         let data = serde_json::to_string(record)?;
         self.connection()
@@ -256,7 +337,7 @@ impl Storage for SqliteStorage {
         Ok(())
     }
 
-    fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
         let connection = self.connection();
         let mut statement = connection
             .prepare("SELECT record FROM debugbar_records WHERE id = ?1")
@@ -272,7 +353,7 @@ impl Storage for SqliteStorage {
         }
     }
 
-    fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
         let connection = self.connection();
         let mut statement = connection
             .prepare("SELECT summary FROM debugbar_records ORDER BY id DESC")
@@ -287,14 +368,14 @@ impl Storage for SqliteStorage {
         Ok(summaries)
     }
 
-    fn clear(&self) -> io::Result<()> {
+    async fn clear(&self) -> io::Result<()> {
         self.connection()
             .execute("DELETE FROM debugbar_records", [])
             .map_err(io::Error::other)?;
         Ok(())
     }
 
-    fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
         self.connection()
             .execute(
                 "DELETE FROM debugbar_records WHERE id < ?2 OR id NOT IN (SELECT id FROM debugbar_records ORDER BY id DESC LIMIT ?1)",
@@ -373,8 +454,9 @@ impl RedisStorage {
 }
 
 #[cfg(feature = "redis-storage")]
+#[async_trait::async_trait]
 impl Storage for RedisStorage {
-    fn save(&self, record: &RequestRecord) -> io::Result<()> {
+    async fn save(&self, record: &RequestRecord) -> io::Result<()> {
         let data = serde_json::to_string(record)?;
         let summary = serde_json::to_string(&record.summary())?;
 
@@ -388,14 +470,14 @@ impl Storage for RedisStorage {
         })
     }
 
-    fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
+    async fn find(&self, id: u64) -> io::Result<Option<RequestRecord>> {
         let data: Option<String> =
             self.run(|connection| redis::cmd("GET").arg(self.record_key(id)).query(connection))?;
 
         Ok(data.and_then(|data| serde_json::from_str(&data).ok()))
     }
 
-    fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
+    async fn summaries(&self) -> io::Result<Vec<RequestSummary>> {
         let summaries: Vec<Option<String>> = self.run(|connection| {
             let ids: Vec<u64> = redis::cmd("ZREVRANGE")
                 .arg(self.key("index"))
@@ -418,7 +500,7 @@ impl Storage for RedisStorage {
             .collect())
     }
 
-    fn clear(&self) -> io::Result<()> {
+    async fn clear(&self) -> io::Result<()> {
         self.run(|connection| {
             let ids: Vec<u64> = redis::cmd("ZRANGE")
                 .arg(self.key("index"))
@@ -429,7 +511,7 @@ impl Storage for RedisStorage {
         })
     }
 
-    fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
+    async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
         self.run(|connection| {
             let mut ids: Vec<u64> = redis::cmd("ZRANGEBYSCORE")
                 .arg(self.key("index"))
@@ -469,103 +551,133 @@ mod tests {
         RequestRecord::new(id, RecordKind::Request, "GET", format!("/pages/{id}"))
     }
 
-    fn keeps_records_and_lists_the_newest_first(storage: &dyn Storage) {
-        storage.save(&record(1)).unwrap();
-        storage.save(&record(2)).unwrap();
+    async fn keeps_records_and_lists_the_newest_first(storage: &dyn Storage) {
+        storage.save(&record(1)).await.unwrap();
+        storage.save(&record(2)).await.unwrap();
 
-        let ids: Vec<u64> = storage.summaries().unwrap().iter().map(|summary| summary.id).collect();
+        let ids: Vec<u64> = storage
+            .summaries()
+            .await
+            .unwrap()
+            .iter()
+            .map(|summary| summary.id)
+            .collect();
         assert_eq!(ids, [2, 1]);
-        assert_eq!(storage.find(1).unwrap().unwrap().uri, "/pages/1");
-        assert!(storage.find(3).unwrap().is_none());
+        assert_eq!(storage.find(1).await.unwrap().unwrap().uri, "/pages/1");
+        assert!(storage.find(3).await.unwrap().is_none());
     }
 
-    #[test]
-    fn memory_storage_keeps_records_and_lists_the_newest_first() {
-        keeps_records_and_lists_the_newest_first(&MemoryStorage::default());
+    #[tokio::test]
+    async fn memory_storage_keeps_records_and_lists_the_newest_first() {
+        keeps_records_and_lists_the_newest_first(&MemoryStorage::default()).await;
     }
 
-    #[test]
-    fn file_storage_keeps_records_and_lists_the_newest_first() {
+    #[tokio::test]
+    async fn file_storage_keeps_records_and_lists_the_newest_first() {
         let directory = directory();
-        keeps_records_and_lists_the_newest_first(&FileStorage::new(&directory));
-        assert!(FileStorage::new(&directory).find(2).unwrap().is_some());
-        FileStorage::new(&directory).clear().unwrap();
+        keeps_records_and_lists_the_newest_first(&FileStorage::new(&directory)).await;
+        assert!(FileStorage::new(&directory).find(2).await.unwrap().is_some());
+        FileStorage::new(&directory).clear().await.unwrap();
     }
 
     #[cfg(feature = "sqlite-storage")]
-    #[test]
-    fn sqlite_storage_keeps_prunes_and_clears_records() {
+    #[tokio::test]
+    async fn sqlite_storage_keeps_prunes_and_clears_records() {
         let path = directory().with_extension("sqlite");
         let storage = super::SqliteStorage::open(&path).unwrap();
-        keeps_records_and_lists_the_newest_first(&storage);
+        keeps_records_and_lists_the_newest_first(&storage).await;
 
         for id in 3..=12 {
-            storage.save(&record(id)).unwrap();
+            storage.save(&record(id)).await.unwrap();
         }
-        storage.prune(5, 0).unwrap();
-        storage.prune(5, 10).unwrap();
-        let ids: Vec<u64> = storage.summaries().unwrap().iter().map(|summary| summary.id).collect();
+        storage.prune(5, 0).await.unwrap();
+        storage.prune(5, 10).await.unwrap();
+        let ids: Vec<u64> = storage
+            .summaries()
+            .await
+            .unwrap()
+            .iter()
+            .map(|summary| summary.id)
+            .collect();
         assert_eq!(ids, [12, 11, 10]);
 
-        storage.clear().unwrap();
-        assert!(storage.summaries().unwrap().is_empty());
+        storage.clear().await.unwrap();
+        assert!(storage.summaries().await.unwrap().is_empty());
         let _ = std::fs::remove_file(path);
     }
 
-    #[test]
-    fn file_storage_prunes_the_oldest_records_and_their_files() {
+    #[tokio::test]
+    async fn file_storage_prunes_the_oldest_records_and_their_files() {
         let storage = FileStorage::new(directory());
         for id in 1..=13 {
-            storage.save(&record(id)).unwrap();
-            storage.prune(10, 0).unwrap();
+            storage.save(&record(id)).await.unwrap();
+            storage.prune(10, 0).await.unwrap();
         }
 
-        let ids: Vec<u64> = storage.summaries().unwrap().iter().map(|summary| summary.id).collect();
+        let ids: Vec<u64> = storage
+            .summaries()
+            .await
+            .unwrap()
+            .iter()
+            .map(|summary| summary.id)
+            .collect();
         assert!(ids.len() <= 12 && ids.len() >= 10);
         assert_eq!(ids[0], 13);
-        assert!(storage.find(1).unwrap().is_none());
-        storage.clear().unwrap();
-        assert!(storage.summaries().unwrap().is_empty());
+        assert!(storage.find(1).await.unwrap().is_none());
+        storage.clear().await.unwrap();
+        assert!(storage.summaries().await.unwrap().is_empty());
     }
 
     #[cfg(feature = "redis-storage")]
-    #[test]
+    #[tokio::test]
     #[ignore = "needs a Redis server at REDIS_URL"]
-    fn redis_storage_keeps_prunes_and_clears_records() {
+    async fn redis_storage_keeps_prunes_and_clears_records() {
         let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
         let prefix = format!("debugbar-test-{}:", std::process::id());
         let storage = super::RedisStorage::open(&url, Some(15), prefix).unwrap();
-        keeps_records_and_lists_the_newest_first(&storage);
+        keeps_records_and_lists_the_newest_first(&storage).await;
 
         for id in 3..=12 {
-            storage.save(&record(id)).unwrap();
+            storage.save(&record(id)).await.unwrap();
         }
-        storage.prune(5, 0).unwrap();
-        storage.prune(5, 10).unwrap();
-        let ids: Vec<u64> = storage.summaries().unwrap().iter().map(|summary| summary.id).collect();
+        storage.prune(5, 0).await.unwrap();
+        storage.prune(5, 10).await.unwrap();
+        let ids: Vec<u64> = storage
+            .summaries()
+            .await
+            .unwrap()
+            .iter()
+            .map(|summary| summary.id)
+            .collect();
         assert_eq!(ids, [12, 11, 10]);
-        assert!(storage.find(9).unwrap().is_none());
+        assert!(storage.find(9).await.unwrap().is_none());
 
-        storage.clear().unwrap();
-        assert!(storage.summaries().unwrap().is_empty());
+        storage.clear().await.unwrap();
+        assert!(storage.summaries().await.unwrap().is_empty());
     }
 
-    #[test]
-    fn records_older_than_the_cutoff_are_pruned_whatever_the_count() {
+    #[tokio::test]
+    async fn records_older_than_the_cutoff_are_pruned_whatever_the_count() {
         let directory = directory();
         let file = FileStorage::new(&directory);
         let memory = MemoryStorage::default();
 
         for storage in [&file as &dyn Storage, &memory] {
             for id in 1..=4 {
-                storage.save(&record(id)).unwrap();
+                storage.save(&record(id)).await.unwrap();
             }
-            storage.prune(50, 3).unwrap();
+            storage.prune(50, 3).await.unwrap();
 
-            let ids: Vec<u64> = storage.summaries().unwrap().iter().map(|summary| summary.id).collect();
+            let ids: Vec<u64> = storage
+                .summaries()
+                .await
+                .unwrap()
+                .iter()
+                .map(|summary| summary.id)
+                .collect();
             assert_eq!(ids, [4, 3]);
-            assert!(storage.find(1).unwrap().is_none());
+            assert!(storage.find(1).await.unwrap().is_none());
         }
-        file.clear().unwrap();
+        file.clear().await.unwrap();
     }
 }

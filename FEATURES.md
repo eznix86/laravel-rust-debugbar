@@ -235,9 +235,9 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | Feature | Status | Side | Note |
 | --- | --- | --- | --- |
 | File storage | done | S | `storage/debugbar` |
-| SQLite and database storage | partial | S | SQLite with the `sqlite-storage` feature; no storage in the app database |
+| SQLite and database storage | done | S | SQLite with the `sqlite-storage` feature; `database` writes to the app's default connection |
 | Redis storage | done | S | `redis-storage` feature; its tests need a Redis server and run with `--include-ignored` |
-| Custom storage | done | S | `use_storage(storage)` |
+| Custom storage | done | S | `use_storage(storage)`, with an async `Storage` |
 | Auto-prune | done | S | `DEBUGBAR_HISTORY` count and `DEBUGBAR_HISTORY_HOURS` age |
 | `debugbar:find` | done | S | |
 | `debugbar:get` | done | S | |

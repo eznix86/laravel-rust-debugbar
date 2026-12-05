@@ -5,11 +5,13 @@ edition = "2024"
 description = "A debug bar for Laravel for Rust applications: requests, queries, logs, timeline, and Inertia visits."
 license = "MIT"
 repository = "https://github.com/eznix86/laravel-rust-debugbar"
-include = ["src/**", "resources/assets/**", "Cargo.toml", "README.md", "LICENSE"]
+include = ["src/**", "resources/assets/**", "database/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
 
 [dependencies]
+async-trait = "0.1"
 axum = { version = "0.8", default-features = false }
 backtrace = "0.3"
+futures-util = { version = "0.3", default-features = false }
 http-body = "1"
 laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
 laravel_http = { package = "laravel-rust-http", version = "0.2", default-features = false }
