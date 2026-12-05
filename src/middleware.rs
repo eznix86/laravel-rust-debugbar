@@ -275,6 +275,7 @@ impl Middleware for CollectRequests {
             route: route.uri,
             handler: route.handler,
             handler_location: route.location,
+            middleware: route.middleware,
             request_headers,
             response_headers,
             inertia_component,

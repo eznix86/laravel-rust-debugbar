@@ -1,4 +1,4 @@
-use laravel::routing::CurrentRoute;
+use laravel::routing::{CurrentRoute, RouteInfo, RouteTable};
 use laravel_http::context::{Context, Internals as _};
 
 use crate::queries::short_path;
@@ -8,6 +8,7 @@ pub struct MatchedRoute {
     pub uri: Option<String>,
     pub handler: Option<String>,
     pub location: Option<String>,
+    pub middleware: Vec<String>,
 }
 
 impl MatchedRoute {
@@ -18,16 +19,34 @@ impl MatchedRoute {
         let Some(request) = context.request() else {
             return Self::default();
         };
-        let route = request
+        let Some(route) = request
             .current_route()
-            .and_then(|route| route.downcast_ref::<CurrentRoute>());
+            .and_then(|route| route.downcast_ref::<CurrentRoute>())
+        else {
+            return Self {
+                uri: request.route().map(str::to_owned),
+                ..Self::default()
+            };
+        };
+        let method = request.method().as_str();
+        let middleware = context
+            .part::<RouteTable>()
+            .iter()
+            .find(|info| info.uri == route.uri() && info.handler == route.handler() && handles(info, method))
+            .map(|info| info.middleware.clone())
+            .unwrap_or_default();
 
         Self {
-            uri: request.route().map(str::to_owned),
-            handler: route.map(|route| route.handler().to_owned()),
+            uri: Some(route.uri().to_owned()),
+            handler: Some(route.handler().to_owned()),
             location: request
                 .route_location()
                 .map(|location| format!("{}:{}", short_path(location.file()), location.line())),
+            middleware,
         }
     }
+}
+
+fn handles(info: &RouteInfo, method: &str) -> bool {
+    info.methods.iter().any(|allowed| allowed == method || allowed == "ANY")
 }
