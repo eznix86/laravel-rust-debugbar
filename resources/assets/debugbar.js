@@ -1026,6 +1026,7 @@
                     ${field('location') ? `<div class="dbb-sub">${source(field('location'))}</div>` : ''}
                     ${entry.code ? codeSnippet(entry.code, groups.size === 1) : ''}
                     ${causes.length ? `<ol class="dbb-causes">${causes.map((cause) => `<li>${escape(cause)}</li>`).join('')}</ol>` : ''}
+                    ${entry.trace?.length ? `<details class="dbb-trace"><summary>Stack trace (${entry.trace.length})</summary><ol>${entry.trace.map((frame) => `<li><span class="dbb-mono">${escape(frame.function)}</span> ${source(frame.location)}</li>`).join('')}</ol></details>` : ''}
                 </div>`;
             })
             .join('');

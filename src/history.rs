@@ -74,6 +74,8 @@ pub struct Activity {
     pub duration_ms: Option<f64>,
     #[serde(default)]
     pub code: Option<CodeSnippet>,
+    #[serde(default)]
+    pub trace: Vec<crate::trace::Frame>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
