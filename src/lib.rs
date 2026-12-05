@@ -10,6 +10,7 @@ mod recorder;
 mod routes;
 mod routing;
 mod storage;
+mod trace;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,6 +62,8 @@ impl ServiceProvider for DebugbarServiceProvider {
         if !active && !settings.force_allow_enable {
             return;
         }
+
+        app.errors().report_all(trace::reporter(root()));
 
         let prefix = settings.prefix();
         app.routing().assets("debugbar", laravel::embed!("resources/assets"));

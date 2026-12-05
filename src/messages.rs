@@ -142,6 +142,11 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
         if is_noise(event) {
             return;
         }
+        let trace = if event.metadata().target() == "laravel::errors" {
+            crate::trace::take_reported()
+        } else {
+            Vec::new()
+        };
 
         let Some(recorder) = in_request().or_else(|| {
             context.event_scope(event)?.find_map(|span| {
@@ -180,6 +185,7 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
                     message: fields.message,
                     fields: fields.rest,
                     at_ms,
+                    trace,
                 }),
                 None => collected.messages.push(Message {
                     level: event.metadata().level().to_string(),
@@ -297,6 +303,7 @@ mod tests {
     use super::MessagesLayer;
     use crate::history::ActivityKind;
     use crate::recorder::Recorder;
+    use crate::trace::Frame;
 
     #[tokio::test]
     async fn a_log_event_inside_a_request_is_recorded_with_its_level_message_and_fields() {
@@ -345,6 +352,29 @@ mod tests {
         );
         assert_eq!(collected.activity[2].duration_ms, None);
         assert!(collected.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reported_error_keeps_the_frames_its_reporter_resolved() {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
+        let recorder = Arc::new(Recorder::with_active(true));
+        let frame = Frame {
+            function: "app::orders::show".to_owned(),
+            location: "src/orders.rs:12".to_owned(),
+        };
+
+        recorder
+            .clone()
+            .scope(async {
+                crate::trace::remember(vec![frame.clone()]);
+                tracing::error!(target: "laravel::errors", "Order not found");
+                tracing::error!(target: "laravel::errors", "Order gone");
+            })
+            .await;
+
+        let activity = recorder.take().activity;
+        assert_eq!(activity[0].trace, [frame]);
+        assert!(activity[1].trace.is_empty());
     }
 
     #[tokio::test]

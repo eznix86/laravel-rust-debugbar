@@ -1872,6 +1872,7 @@ name = "laravel-rust-debugbar"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "backtrace",
  "laravel-rust",
  "laravel-rust-http",
  "libc",

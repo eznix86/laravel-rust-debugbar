@@ -127,6 +127,7 @@ pub fn add_error<E: std::error::Error + ?Sized>(error: &E) {
             at_ms: recorder.since_start(at),
             duration_ms: None,
             code: snippet(&location),
+            trace: Vec::new(),
         });
     });
 }

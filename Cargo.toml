@@ -9,6 +9,7 @@ include = ["src/**", "resources/assets/**", "Cargo.toml", "README.md", "LICENSE"
 
 [dependencies]
 axum = { version = "0.8", default-features = false }
+backtrace = "0.3"
 laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
 laravel_http = { package = "laravel-rust-http", version = "0.2", default-features = false }
 libc = "0.2"

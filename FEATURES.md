@@ -149,7 +149,7 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | Add an error by hand | done | S | `add_error(&error)` |
 | Occurrence count | done | UI | |
 | Code around the error line | done | S | `code` on exception activity |
-| Stack trace | blocked | | the log line has the location only |
+| Stack trace | done | S | from the error's backtrace, when `APP_DEBUG` is on |
 | Editor link | done | UI | |
 
 ## Views
