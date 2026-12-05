@@ -97,14 +97,16 @@ The bar shows when `APP_DEBUG=true` and `APP_ENV` is not `production` or `testin
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DEBUGBAR_STORAGE` | `file` | Where records are kept: `file`, `memory`, `sqlite` with the `sqlite-storage` feature, or `redis` with the `redis-storage` feature. File, SQLite and Redis storage keep records across restarts and let commands and queue workers add theirs. |
+| `DEBUGBAR_STORAGE` | `file` | Where records are kept: `file`, `memory`, `database`, `sqlite` with the `sqlite-storage` feature, or `redis` with the `redis-storage` feature. File, database, SQLite and Redis storage keep records across restarts and let commands and queue workers add theirs. |
 | `DEBUGBAR_REDIS_CONNECTION` | `default` | The app's Redis connection that Redis storage uses. Keys start with `debugbar:`. |
 | `DEBUGBAR_STORAGE_PATH` | `storage/debugbar` | The folder for file storage, or the file for SQLite storage (`storage/debugbar.sqlite`). |
 | `DEBUGBAR_HISTORY` | `50` | How many records are kept. Older ones are deleted. |
 | `DEBUGBAR_HISTORY_HOURS` | `24` | Records older than this are deleted. `0` keeps them until the count limit removes them. |
 | `DEBUGBAR_OPEN_STORAGE` | unset | Who may read the history. Unset allows only local and private addresses, `true` allows everyone, and `false` turns the history list off. |
 
-To keep records somewhere else, implement `Storage` and call `laravel_rust_debugbar::use_storage(storage)` before the application starts.
+Database storage writes to the `debugbar_records` table on the app's default connection. Its migration runs with `migrate` once `DEBUGBAR_STORAGE=database` is set.
+
+To keep records somewhere else, implement `Storage` with `#[async_trait::async_trait]` and call `laravel_rust_debugbar::use_storage(storage)` before the application starts.
 
 ## Protecting the bar's endpoints
 

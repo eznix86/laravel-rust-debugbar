@@ -46,6 +46,7 @@ impl MessagesLayer {
 }
 
 struct SpanRecording {
+    app: Option<laravel::context::Context>,
     recorder: Arc<Recorder>,
     record: RequestRecord,
     failed: bool,
@@ -86,6 +87,7 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
 
         if let Some(span) = context.span(id) {
             span.extensions_mut().insert(SpanRecording {
+                app: laravel::context::Context::current(),
                 recorder: Arc::new(Recorder::with_active(!self.inactive)),
                 record,
                 failed: false,
@@ -120,6 +122,7 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
             return;
         };
         let Some(SpanRecording {
+            app,
             recorder,
             mut record,
             failed,
@@ -135,7 +138,7 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
         if failed && record.status == 0 {
             record.status = 1;
         }
-        let _ = history.store(record, recorder.take());
+        crate::history::store_soon(app, history.clone(), record, recorder.take());
     }
 
     fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
@@ -408,8 +411,8 @@ mod tests {
         (history.clone(), MessagesLayer::new(history))
     }
 
-    #[test]
-    fn a_command_span_is_stored_as_a_command_record_with_its_exit_code_and_messages() {
+    #[tokio::test]
+    async fn a_command_span_is_stored_as_a_command_record_with_its_exit_code_and_messages() {
         let (history, layer) = layer_with_history();
         let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
@@ -433,7 +436,7 @@ mod tests {
             span.record("process.exit.code", 2);
         }
 
-        let record = history.latest().unwrap().unwrap();
+        let record = history.latest().await.unwrap().unwrap();
         assert_eq!(record.kind, crate::history::RecordKind::Command);
         assert_eq!(record.method, "CLI");
         assert_eq!(record.uri, "orders:sync");
@@ -442,8 +445,8 @@ mod tests {
         assert_eq!(record.measures[0].label, "sync");
     }
 
-    #[test]
-    fn a_failed_job_span_is_stored_as_a_failed_job_with_its_queue_details() {
+    #[tokio::test]
+    async fn a_failed_job_span_is_stored_as_a_failed_job_with_its_queue_details() {
         let (history, layer) = layer_with_history();
         let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
@@ -460,22 +463,22 @@ mod tests {
             span.record("otel.status_code", "ERROR");
         }
 
-        let record = history.latest().unwrap().unwrap();
+        let record = history.latest().await.unwrap().unwrap();
         assert_eq!(record.kind, crate::history::RecordKind::Job);
         assert_eq!(record.uri, "app::jobs::SendInvoice");
         assert_eq!(record.status, 1);
         assert!(record.details.contains(&("queue".to_owned(), "default".to_owned())));
     }
 
-    #[test]
-    fn the_debugbar_commands_and_other_spans_are_not_recorded() {
+    #[tokio::test]
+    async fn the_debugbar_commands_and_other_spans_are_not_recorded() {
         let (history, layer) = layer_with_history();
         let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
 
         tracing::info_span!(target: "laravel::console", "command", command = "debugbar:find").in_scope(|| {});
         tracing::info_span!("command", command = "orders:sync").in_scope(|| {});
 
-        assert!(history.latest().unwrap().is_none());
+        assert!(history.latest().await.unwrap().is_none());
     }
 
     #[tokio::test]

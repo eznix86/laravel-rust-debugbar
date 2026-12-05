@@ -54,7 +54,7 @@ pub async fn index(
 ) -> laravel::Result<Json<Vec<RequestSummary>>> {
     guard(settings().allows_history_from(request.ip()))?;
 
-    Ok(Json(history.summaries(&filter.into())?))
+    Ok(Json(history.summaries(&filter.into()).await?))
 }
 
 pub async fn show(
@@ -64,12 +64,12 @@ pub async fn show(
 ) -> laravel::Result<Json<RequestRecord>> {
     guard(settings().allows_record_from(request.ip()))?;
 
-    history.find(id)?.map(Json).ok_or_else(|| laravel::abort(404))
+    history.find(id).await?.map(Json).ok_or_else(|| laravel::abort(404))
 }
 
 pub async fn destroy(history: Inject<History>, request: Request) -> laravel::Result<StatusCode> {
     guard(settings().allows_history_from(request.ip()))?;
-    history.clear()?;
+    history.clear().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -82,7 +82,7 @@ pub async fn explain(
     let settings = settings();
     guard(settings.allows_record_from(request.ip()))?;
 
-    let record = history.find(id)?.ok_or_else(|| laravel::abort(404))?;
+    let record = history.find(id).await?.ok_or_else(|| laravel::abort(404))?;
     let query = record.queries.get(index).ok_or_else(|| laravel::abort(404))?;
 
     if !query.explainable {
@@ -104,7 +104,7 @@ pub async fn result(
 ) -> laravel::Result<Response> {
     guard(settings().allows_record_from(request.ip()))?;
 
-    let record = history.find(id)?.ok_or_else(|| laravel::abort(404))?;
+    let record = history.find(id).await?.ok_or_else(|| laravel::abort(404))?;
     let query = record.queries.get(index).ok_or_else(|| laravel::abort(404))?;
 
     if !query.runnable {
@@ -220,7 +220,7 @@ pub async fn clockwork(
 ) -> laravel::Result<Json<Value>> {
     guard(settings().clockwork && settings().allows_record_from(request.ip()))?;
 
-    let record = history.find(id)?.ok_or_else(|| laravel::abort(404))?;
+    let record = history.find(id).await?.ok_or_else(|| laravel::abort(404))?;
     let started = record.time_ms as f64 / 1000.0;
 
     Ok(Json(json!({

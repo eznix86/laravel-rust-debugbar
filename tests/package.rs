@@ -460,3 +460,73 @@ async fn a_streamed_response_is_recorded_once_its_body_ends(app: Application) {
         record["duration_ms"]
     );
 }
+
+#[laravel::test]
+async fn database_storage_keeps_the_newest_records_in_a_migrated_table() {
+    let file = std::env::temp_dir().join(format!("debugbar-database-storage-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let app = configure()
+        .with_envs([("DEBUGBAR_STORAGE", "database"), ("DEBUGBAR_HISTORY", "2")])
+        .with_config(move |config, _| {
+            config
+                .section_mut::<laravel::config::database::Database>()
+                .add_connection("sqlite", laravel::config::database::ConnectionConfig::new(url.as_str()));
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/stored", stored);
+            });
+        })
+        .create();
+    app.command("migrate --force").await.assert_successful();
+
+    let first = record_of(&app, "/page").await;
+    let second = record_of(&app, "/data").await;
+    let third = record_of(&app, "/bound").await;
+    let summaries = app.get("/_debugbar/requests").await.assert_ok().json();
+
+    assert_eq!(third["uri"], "/bound");
+    assert_eq!(summaries[0]["id"], third["id"]);
+    app.get("/stored")
+        .await
+        .assert_ok()
+        .assert_see(&format!("[{}, {}]", second["id"], third["id"]));
+    assert!(first["id"].as_u64().unwrap() < second["id"].as_u64().unwrap());
+
+    let streamed = app.get("/stream").await.header("x-debugbar-id").unwrap().to_owned();
+    let mut found = false;
+    for _ in 0..50 {
+        if app.get(format!("/_debugbar/requests/{streamed}")).await.status() == 200 {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(found, "the streamed record was never stored");
+    let _ = std::fs::remove_file(&file);
+}
+
+async fn stored() -> laravel::Result<String> {
+    let ids = laravel::db::query!("SELECT id FROM debugbar_records ORDER BY id")
+        .select_as::<i64>()
+        .await?;
+
+    Ok(format!("{ids:?}"))
+}
+
+#[laravel::test]
+async fn the_records_table_is_migrated_only_for_database_storage() {
+    let with = configure().with_envs([("DEBUGBAR_STORAGE", "database")]).create();
+    let without = create();
+
+    with.command("migrate:status")
+        .await
+        .assert_successful()
+        .assert_output_contains("create_debugbar_records_table");
+    without
+        .command("migrate:status")
+        .await
+        .assert_successful()
+        .assert_output_missing("create_debugbar_records_table");
+}

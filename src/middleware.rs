@@ -8,7 +8,7 @@ use laravel::session::Session;
 use serde_json::{Map, Value, json};
 
 use crate::config::DebugbarConfig;
-use crate::history::{History, RecordKind, RequestRecord, now_ms, wildcard};
+use crate::history::{History, RecordKind, RequestRecord, now_ms, store_soon, warn_unstored, wildcard};
 use crate::memory::{self, Measured, Usage};
 use crate::recorder::{Recorder, in_request, milliseconds};
 use crate::routing::MatchedRoute;
@@ -296,20 +296,18 @@ impl Middleware for CollectRequests {
             memory_request_peak_bytes: usage.map(|usage| usage.peak()),
             ..RequestRecord::new(id, RecordKind::Request, method, uri)
         };
-        let history = self.history.clone();
-        let store = move |record: RequestRecord| {
-            if let Err(error) = history.store(record, collected) {
-                tracing::warn!(target: "laravel_rust_debugbar", %error, "The debugbar couldn't store a request");
-            }
-        };
         let body = if streamed {
+            let history = self.history.clone();
+            let app = laravel::context::Context::current();
             let mut record = record;
             Body::new(OnEnd::new(body, move || {
                 record.duration_ms = milliseconds(recorder.elapsed());
-                store(record);
+                store_soon(app, history, record, collected);
             }))
         } else {
-            store(record);
+            if let Err(error) = self.history.store(record, collected).await {
+                warn_unstored(&error);
+            }
             body
         };
 

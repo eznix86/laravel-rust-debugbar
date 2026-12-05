@@ -41,7 +41,9 @@ pub use routes::{
 pub use storage::RedisStorage;
 #[cfg(feature = "sqlite-storage")]
 pub use storage::SqliteStorage;
-pub use storage::{FileStorage, MemoryStorage, Storage, use_storage};
+pub use storage::{DatabaseStorage, FileStorage, MemoryStorage, Storage, use_storage};
+
+laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub struct DebugbarServiceProvider;
 
@@ -52,6 +54,9 @@ impl ServiceProvider for DebugbarServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         let settings = Arc::new(app.config().section::<DebugbarConfig>().clone());
+        if settings.storage == "database" {
+            app.migrations().add(migrations());
+        }
         let history = Arc::new(history(app.config(), &settings));
 
         app.instance_as(history.clone());
@@ -154,6 +159,7 @@ fn history(config: &Config, settings: &DebugbarConfig) -> History {
             }
         },
         "memory" => history(Box::<MemoryStorage>::default()),
+        "database" => history(Box::<DatabaseStorage>::default()),
         _ => history(Box::new(FileStorage::new(
             settings
                 .storage_path

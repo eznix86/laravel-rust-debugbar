@@ -44,7 +44,8 @@ impl Find {
             ..Filter::default()
         };
         let summaries: Vec<_> = history
-            .summaries(&filter)?
+            .summaries(&filter)
+            .await?
             .into_iter()
             .filter(|summary| !self.issues || summary.exceptions > 0 || failed(summary.kind, summary.status))
             .take(self.limit)
@@ -105,7 +106,7 @@ pub struct Get {
 #[laravel::console::command]
 impl Get {
     async fn handle(self, console: &mut Console, history: Inject<History>) -> laravel::Result<u8> {
-        let Some(record) = find(&history, &self.id)? else {
+        let Some(record) = find(&history, &self.id).await? else {
             console.error(format!("The debugbar has no record `{}`.", self.id));
             return Ok(1);
         };
@@ -196,7 +197,7 @@ pub struct Repeated {
 #[laravel::console::command]
 impl Queries {
     async fn handle(self, console: &mut Console, history: Inject<History>) -> laravel::Result<u8> {
-        let Some(record) = find(&history, &self.id)? else {
+        let Some(record) = find(&history, &self.id).await? else {
             console.error(format!("The debugbar has no record `{}`.", self.id));
             return Ok(1);
         };
@@ -290,7 +291,7 @@ pub struct Clear;
 #[laravel::console::command]
 impl Clear {
     async fn handle(self, console: &mut Console, history: Inject<History>) -> laravel::Result<()> {
-        history.clear()?;
+        history.clear().await?;
         console.info("The debugbar's stored records are deleted.");
 
         Ok(())
@@ -319,13 +320,13 @@ pub fn repeated(queries: &[Query]) -> Vec<Repeated> {
     shapes
 }
 
-fn find(history: &History, id: &str) -> laravel::Result<Option<RequestRecord>> {
+async fn find(history: &History, id: &str) -> laravel::Result<Option<RequestRecord>> {
     if id == "latest" {
-        return history.latest();
+        return history.latest().await;
     }
 
     match id.parse() {
-        Ok(id) => history.find(id),
+        Ok(id) => history.find(id).await,
         Err(_) => Ok(None),
     }
 }
