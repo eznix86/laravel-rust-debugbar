@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 
 use crate::config::DebugbarConfig;
 use crate::history::{History, RecordKind, RequestRecord, now_ms, wildcard};
-use crate::messages::matched_route;
 use crate::recorder::{Recorder, in_request, milliseconds};
+use crate::routing::MatchedRoute;
 
 const MASK: &str = "••••••";
 const STACK_COOKIE: &str = "laravel_debugbar_stack";
@@ -203,7 +203,7 @@ impl Middleware for CollectRequests {
         if !recorder.is_active() {
             return Ok(response);
         }
-        let route = matched_route();
+        let route = MatchedRoute::current();
 
         let (mut parts, body) = response.into_http().into_parts();
         let kind = Kind::of(&parts.headers);
@@ -272,7 +272,9 @@ impl Middleware for CollectRequests {
             status: parts.status.as_u16(),
             duration_ms,
             ip: Some(ip),
-            route,
+            route: route.uri,
+            handler: route.handler,
+            handler_location: route.location,
             request_headers,
             response_headers,
             inertia_component,

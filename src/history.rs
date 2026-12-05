@@ -119,6 +119,10 @@ pub struct RequestRecord {
     pub ip: Option<String>,
     pub details: Vec<(String, String)>,
     pub route: Option<String>,
+    #[serde(default)]
+    pub handler: Option<String>,
+    #[serde(default)]
+    pub handler_location: Option<String>,
     pub request_headers: Vec<(String, String)>,
     pub response_headers: Vec<(String, String)>,
     pub inertia_component: Option<String>,
@@ -160,6 +164,8 @@ impl RequestRecord {
             ip: None,
             details: Vec::new(),
             route: None,
+            handler: None,
+            handler_location: None,
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             inertia_component: None,
@@ -305,6 +311,8 @@ impl History {
         }
         if off("route") {
             record.route = None;
+            record.handler = None;
+            record.handler_location = None;
         }
         if off("inertia") {
             record.inertia_component = None;

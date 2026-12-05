@@ -721,6 +721,7 @@
             [http ? 'Method' : 'Type', escape(record.method)],
             [http ? 'URI' : record.kind === 'job' ? 'Job' : 'Command', escape(record.uri)],
             ...(http ? [['Route', record.route ? `<code>${escape(record.route)}</code>` : '-']] : []),
+            ...(record.handler ? [['Handler', `<code>${escape(record.handler)}</code>${record.handler_location ? ` <span class="dbb-sub">${source(record.handler_location)}</span>` : ''}`]] : []),
             [http ? 'Status' : 'Exit code', `<span class="dbb-status ${statusOf(record)}">${record.status}</span>`],
             ['Started', record.time_ms ? `${escape(new Date(record.time_ms).toLocaleString())}` : '-'],
             ['Duration', ms(record.duration_ms)],

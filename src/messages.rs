@@ -45,8 +45,6 @@ impl MessagesLayer {
     }
 }
 
-struct MatchedRoute(String);
-
 struct SpanRecording {
     recorder: Arc<Recorder>,
     record: RequestRecord,
@@ -55,8 +53,6 @@ struct SpanRecording {
 
 impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLayer {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
-        remember_route(id, &context, |visitor| attributes.record(visitor));
-
         let Some(history) = &self.history else {
             return;
         };
@@ -98,8 +94,6 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
-        remember_route(id, &context, |visitor| values.record(visitor));
-
         let Some(span) = context.span(id) else {
             return;
         };
@@ -201,21 +195,6 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
     }
 }
 
-fn remember_route<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
-    id: &Id,
-    context: &Context<'_, S>,
-    record: impl FnOnce(&mut Fields),
-) {
-    let mut fields = Fields::default();
-    record(&mut fields);
-
-    if let Some((_, route)) = fields.rest.into_iter().find(|(name, _)| name == "route")
-        && let Some(span) = context.span(id)
-    {
-        span.extensions_mut().replace(MatchedRoute(route));
-    }
-}
-
 pub fn span_recorder() -> Option<Arc<Recorder>> {
     let id = Span::current().id()?;
 
@@ -228,18 +207,6 @@ pub fn span_recorder() -> Option<Arc<Recorder>> {
                 .get::<SpanRecording>()
                 .map(|recording| recording.recorder.clone())
         })
-    })
-}
-
-pub fn matched_route() -> Option<String> {
-    let id = Span::current().id()?;
-
-    tracing::dispatcher::get_default(|dispatch| {
-        let registry = dispatch.downcast_ref::<Registry>()?;
-        let span = registry.span(&id)?;
-
-        span.scope()
-            .find_map(|span| span.extensions().get::<MatchedRoute>().map(|route| route.0.clone()))
     })
 }
 
@@ -327,7 +294,7 @@ mod tests {
 
     use tracing_subscriber::layer::SubscriberExt;
 
-    use super::{MessagesLayer, matched_route};
+    use super::MessagesLayer;
     use crate::history::ActivityKind;
     use crate::recorder::Recorder;
 
@@ -378,25 +345,6 @@ mod tests {
         );
         assert_eq!(collected.activity[2].duration_ms, None);
         assert!(collected.messages.is_empty());
-    }
-
-    #[test]
-    fn the_route_recorded_on_the_request_span_is_found_from_a_child_span() {
-        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
-
-        let request = tracing::info_span!("request", route = tracing::field::Empty);
-        request.record("route", "/orders/{order}");
-        let _request = request.enter();
-        let _handler = tracing::info_span!("handler").entered();
-
-        assert_eq!(matched_route().as_deref(), Some("/orders/{order}"));
-    }
-
-    #[test]
-    fn there_is_no_route_outside_a_request_span() {
-        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
-
-        assert_eq!(matched_route(), None);
     }
 
     #[tokio::test]

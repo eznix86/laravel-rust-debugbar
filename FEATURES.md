@@ -168,8 +168,8 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | --- | --- | --- | --- |
 | URI pattern | done | S | |
 | Method | done | S | |
-| Name and handler | blocked | S | the route table is internal to the framework |
-| Handler file and line | blocked | S | the route table is internal to the framework |
+| Name and handler | done | S | the handler path is the route name |
+| Handler file and line | done | S | where the route is registered |
 | Middleware list | blocked | | |
 
 ## Request, response, session, cookies
