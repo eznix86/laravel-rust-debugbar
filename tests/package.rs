@@ -429,3 +429,19 @@ async fn a_request_records_its_handler_and_where_its_route_is_registered(app: Ap
     );
     assert_eq!(record["handler_location"], format!("tests/common/mod.rs:{registered}"));
 }
+
+#[laravel::test(app = create)]
+async fn a_request_records_the_middleware_of_its_route(app: Application) {
+    let record = record_of(&app, "/data").await;
+
+    let middleware: Vec<&str> = record["middleware"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert!(
+        middleware.iter().any(|name| name.ends_with("CollectSession")),
+        "{middleware:?}"
+    );
+}

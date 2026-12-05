@@ -123,6 +123,8 @@ pub struct RequestRecord {
     pub handler: Option<String>,
     #[serde(default)]
     pub handler_location: Option<String>,
+    #[serde(default)]
+    pub middleware: Vec<String>,
     pub request_headers: Vec<(String, String)>,
     pub response_headers: Vec<(String, String)>,
     pub inertia_component: Option<String>,
@@ -166,6 +168,7 @@ impl RequestRecord {
             route: None,
             handler: None,
             handler_location: None,
+            middleware: Vec::new(),
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             inertia_component: None,
@@ -313,6 +316,7 @@ impl History {
             record.route = None;
             record.handler = None;
             record.handler_location = None;
+            record.middleware.clear();
         }
         if off("inertia") {
             record.inertia_component = None;
