@@ -1873,6 +1873,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "backtrace",
+ "futures-util",
+ "http-body",
  "laravel-rust",
  "laravel-rust-http",
  "libc",

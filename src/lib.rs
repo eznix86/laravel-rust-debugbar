@@ -10,6 +10,7 @@ mod recorder;
 mod routes;
 mod routing;
 mod storage;
+mod streaming;
 mod trace;
 
 use std::path::PathBuf;

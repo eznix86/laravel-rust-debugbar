@@ -58,7 +58,7 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | Auto-show new AJAX requests | done | UI | setting |
 | AJAX history list | done | UI | |
 | Stacked data across redirects | done | S | cookie over redirects, `stacked` ids in the page boot data |
-| Streamed responses (SSE) | partial | S | the record is stored when the headers go out |
+| Streamed responses (SSE) | done | S | the record is stored when the body ends, with the full duration |
 | History survives a restart | done | S | needs storage |
 | Browse history (open handler) | done | S+UI | file or memory storage |
 | Filter history by method, URI wildcard, IP | done | S+UI | |
