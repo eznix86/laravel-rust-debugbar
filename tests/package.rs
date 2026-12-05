@@ -410,3 +410,22 @@ async fn the_cli_explains_each_select(app: Application) {
         .assert_successful()
         .assert_output_contains("Plan for query #0:");
 }
+
+#[laravel::test(app = create)]
+async fn a_request_records_its_handler_and_where_its_route_is_registered(app: Application) {
+    let registered = include_str!("common/mod.rs")
+        .lines()
+        .position(|line| line.contains(r#"route.get("/data", data);"#))
+        .unwrap()
+        + 1;
+
+    let record = record_of(&app, "/data").await;
+
+    assert_eq!(record["route"], "/data");
+    assert!(
+        record["handler"].as_str().unwrap().ends_with("common::data"),
+        "{}",
+        record["handler"]
+    );
+    assert_eq!(record["handler_location"], format!("tests/common/mod.rs:{registered}"));
+}

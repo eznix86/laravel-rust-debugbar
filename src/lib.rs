@@ -8,6 +8,7 @@ mod queries;
 mod query_plan;
 mod recorder;
 mod routes;
+mod routing;
 mod storage;
 
 use std::path::PathBuf;
