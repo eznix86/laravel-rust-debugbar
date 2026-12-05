@@ -1,3 +1,4 @@
+mod annotations;
 mod api;
 mod commands;
 mod config;
@@ -14,6 +15,9 @@ mod storage;
 mod streaming;
 mod trace;
 
+#[cfg(feature = "browser-tests")]
+use chromiumoxide as _;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -22,6 +26,10 @@ use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
+pub use annotations::{
+    Annotation, AnnotationStatus, AnnotationStore, Annotations, Component, Element, ResolveAnnotation, SKILL, Skills,
+    WatchAnnotations,
+};
 pub use api::{
     Collector, add_collector, add_error, collect, disable, dump, enable, message, start_measure, stop_measure,
 };
@@ -64,7 +72,11 @@ impl ServiceProvider for DebugbarServiceProvider {
             .add::<Find>()
             .add::<Get>()
             .add::<Queries>()
-            .add::<Clear>();
+            .add::<Clear>()
+            .add::<Annotations>()
+            .add::<ResolveAnnotation>()
+            .add::<WatchAnnotations>()
+            .add::<Skills>();
 
         let active = enabled(app.config());
         if !active && !settings.force_allow_enable {
@@ -95,6 +107,10 @@ impl ServiceProvider for DebugbarServiceProvider {
                 route.delete("/cache", forget_cache);
                 route.get("/logs", logs);
                 route.get("/config", config_values);
+                route.get("/annotations", annotations::index);
+                route.post("/annotations", annotations::store);
+                route.patch("/annotations/{id}", annotations::update);
+                route.delete("/annotations/{id}", annotations::destroy);
             });
             route.get("/__clockwork/{id}", clockwork);
         });
@@ -184,7 +200,7 @@ fn redis_storage(config: &Config, name: &str) -> std::io::Result<RedisStorage> {
     }
 }
 
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     std::env::current_dir().unwrap_or_default()
 }
 

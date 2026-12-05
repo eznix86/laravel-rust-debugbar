@@ -1,16 +1,17 @@
 [package]
 name = "laravel-rust-debugbar"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "A debug bar for Laravel for Rust applications: requests, queries, logs, timeline, and Inertia visits."
 license = "MIT"
 repository = "https://github.com/eznix86/laravel-rust-debugbar"
-include = ["src/**", "resources/assets/**", "database/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
+include = ["src/**", "resources/assets/**", "resources/SKILL.md", "database/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
 
 [dependencies]
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false }
 backtrace = "0.3"
+chromiumoxide = { version = "0.9", optional = true, default-features = false }
 futures-util = { version = "0.3", default-features = false }
 http-body = "1"
 laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
@@ -31,8 +32,13 @@ mysql = ["laravel-rust/database-mysql"]
 sqlite = ["laravel-rust/database-sqlite"]
 sqlite-storage = ["dep:rusqlite"]
 redis-storage = ["dep:redis"]
+browser-tests = ["dep:chromiumoxide", "axum/tokio", "axum/http1", "tokio/net", "tokio/rt-multi-thread"]
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false }
 laravel-rust = { version = "0.2", default-features = false, features = ["database-sqlite", "database-mysql"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[[test]]
+name = "browser"
+required-features = ["browser-tests"]

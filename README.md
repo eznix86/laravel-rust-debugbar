@@ -128,9 +128,23 @@ laravel debugbar:find --issues
 laravel debugbar:get latest
 laravel debugbar:queries latest --explain
 laravel debugbar:clear
+laravel debugbar:annotations
+laravel debugbar:annotations:resolve 1796461188686168
+laravel debugbar:annotations:watch
+laravel debugbar:skills
 ```
 
-Each command takes `--json` for machine-readable output, except `debugbar:clear`.
+Each command takes `--json` for machine-readable output, except `debugbar:clear`, `debugbar:skills` and `debugbar:annotations:resolve`.
+
+## Annotations
+
+Press the Annotate button in the bar, click an element of the page, and write a note about what to change. The bar saves the note with the element's selector, the front-end component that drew it, the page or view file, and the record of the page.
+
+`debugbar:annotations` prints the pending notes as markdown for an AI agent. Add `--all` to include the resolved notes. `debugbar:annotations:resolve` takes an annotation ID, or `all`. `debugbar:annotations:watch` keeps running and prints each new note as soon as it is saved. `--interval 5` reads the notes every 5 seconds instead of every second.
+
+Annotations need a storage that keeps them: `file`, `database`, `sqlite`, `redis` or `memory`. Clearing the history keeps them. A custom `Storage` turns them on when its `annotation_store` returns an `AnnotationStore`.
+
+`debugbar:skills` prints a skill file that teaches an AI agent these commands. Save it where your agent reads skills, for example `.claude/skills/laravel-rust-debugbar/SKILL.md`.
 
 ## In your code
 
@@ -170,6 +184,16 @@ impl debugbar::Collector for SlowRequests {
 
 debugbar::add_collector(SlowRequests);
 ```
+
+## Browser tests
+
+The annotation picker, its markers and the framework adapters have end-to-end tests that drive a headless Chrome:
+
+```shell
+cargo test --features browser-tests --test browser
+```
+
+They find Chrome on their own. Set `CHROME_PATH` to use another browser.
 
 ## Limits
 

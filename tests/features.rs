@@ -325,7 +325,7 @@ async fn a_custom_collector_adds_its_own_tab(app: Application) {
 #[laravel::test(app = create)]
 async fn the_page_tells_the_bar_which_optional_features_are_on(app: Application) {
     app.get("/page").await.assert_see(
-        r#""features":{"logs":false,"config":false,"explain":true,"query_result":false,"timeline_queries":false}"#,
+        r#""features":{"logs":false,"config":false,"explain":true,"query_result":false,"timeline_queries":false,"annotations":true}"#,
     );
 }
 
@@ -340,6 +340,6 @@ async fn turned_on_features_are_announced_to_the_bar() {
         .create();
 
     app.get("/page").await.assert_see(
-        r#""features":{"logs":true,"config":false,"explain":true,"query_result":true,"timeline_queries":true}"#,
+        r#""features":{"logs":true,"config":false,"explain":true,"query_result":true,"timeline_queries":true,"annotations":true}"#,
     );
 }
