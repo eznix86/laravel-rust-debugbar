@@ -12,13 +12,13 @@ Add the crate:
 
 ```toml
 [dependencies]
-laravel-rust-debugbar = "0.2"
+laravel-rust-debugbar = "0.3"
 ```
 
 The crate uses PostgreSQL by default. For another database, turn off the default features and choose the one your app uses: `mysql` (also for MariaDB) or `sqlite`.
 
 ```toml
-laravel-rust-debugbar = { version = "0.2", default-features = false, features = ["mysql"] }
+laravel-rust-debugbar = { version = "0.3", default-features = false, features = ["mysql"] }
 ```
 
 The optional `sqlite-storage` and `redis-storage` features add the SQLite and Redis storages.
