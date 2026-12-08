@@ -13,9 +13,9 @@ pub const ALWAYS_MASKED: [&str; 6] = [
 pub struct DebugbarConfig {
     #[env("DEBUGBAR_ENABLED")]
     pub enabled: Option<bool>,
-    #[env("DEBUGBAR_HISTORY", default = 50)]
+    #[env("DEBUGBAR_HISTORY", default = 200)]
     pub history: usize,
-    #[env("DEBUGBAR_HISTORY_HOURS", default = 24)]
+    #[env("DEBUGBAR_HISTORY_HOURS", default = 72)]
     pub history_hours: u64,
     #[env("DEBUGBAR_SLOW_QUERY_MS", default = 100)]
     pub slow_query_ms: u64,
@@ -25,7 +25,7 @@ pub struct DebugbarConfig {
     pub headers: bool,
     #[env("DEBUGBAR_COLLECT_INERTIA_PROPS", default = true)]
     pub inertia_props: bool,
-    #[env("DEBUGBAR_BACKTRACE", default = false)]
+    #[env("DEBUGBAR_BACKTRACE", default = true)]
     pub backtrace: bool,
     #[env("DEBUGBAR_EXPLAIN", default = true)]
     pub explain: bool,
@@ -53,21 +53,21 @@ pub struct DebugbarConfig {
     pub remote_sites_path: Option<String>,
     #[env("DEBUGBAR_LOCAL_SITES_PATH")]
     pub local_sites_path: Option<String>,
-    #[env("DEBUGBAR_SERVER_TIMING", default = false)]
+    #[env("DEBUGBAR_SERVER_TIMING", default = true)]
     pub server_timing: bool,
-    #[env("DEBUGBAR_CLOCKWORK", default = false)]
+    #[env("DEBUGBAR_CLOCKWORK", default = true)]
     pub clockwork: bool,
     #[env("DEBUGBAR_DISABLED_COLLECTORS", separator = ",")]
     pub disabled_collectors: Vec<String>,
-    #[env("DEBUGBAR_COLLECT_SESSION", default = false)]
+    #[env("DEBUGBAR_COLLECT_SESSION", default = true)]
     pub session: bool,
-    #[env("DEBUGBAR_COLLECT_USER", default = false)]
+    #[env("DEBUGBAR_COLLECT_USER", default = true)]
     pub user: bool,
     #[env("DEBUGBAR_COLLECT_BODY", default = true)]
     pub body: bool,
-    #[env("DEBUGBAR_COLLECT_CONFIG", default = false)]
+    #[env("DEBUGBAR_COLLECT_CONFIG", default = true)]
     pub config: bool,
-    #[env("DEBUGBAR_LOG_TAIL", default = false)]
+    #[env("DEBUGBAR_LOG_TAIL", default = true)]
     pub log_tail: bool,
     #[env("DEBUGBAR_LOG_TAIL_LINES", default = 124)]
     pub log_tail_lines: usize,
@@ -83,9 +83,9 @@ pub struct DebugbarConfig {
     pub only_slow_queries: bool,
     #[env("DEBUGBAR_QUERY_EXCLUDE_PATHS", separator = ",")]
     pub query_exclude_paths: Vec<String>,
-    #[env("DEBUGBAR_TIMELINE_QUERIES", default = false)]
+    #[env("DEBUGBAR_TIMELINE_QUERIES", default = true)]
     pub timeline_queries: bool,
-    #[env("DEBUGBAR_SHOW_QUERY_RESULT", default = false)]
+    #[env("DEBUGBAR_SHOW_QUERY_RESULT", default = true)]
     pub show_query_result: bool,
     #[env("DEBUGBAR_VIEW_EXCLUDE", separator = ",")]
     pub view_exclude: Vec<String>,

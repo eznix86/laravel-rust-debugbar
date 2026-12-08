@@ -1,13 +1,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyConnection, AnyRow, Driver};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Connection, Driver, Row};
 
 use crate::history::Query;
 
 static STATEMENTS: AtomicU64 = AtomicU64::new(0);
 
-pub async fn plan(connection: &AnyConnection, query: &Query) -> laravel::Result<Vec<String>> {
+pub async fn plan(connection: &Connection, query: &Query) -> laravel::Result<Vec<String>> {
     let sql = query.sql.as_str();
     match connection.driver() {
         Driver::Postgres => postgres(connection, sql).await,
@@ -36,7 +36,7 @@ pub async fn plan(connection: &AnyConnection, query: &Query) -> laravel::Result<
     }
 }
 
-async fn mysql(connection: &AnyConnection, explain: &str, recorded: &Query) -> laravel::Result<Vec<AnyRow>> {
+async fn mysql(connection: &Connection, explain: &str, recorded: &Query) -> laravel::Result<Vec<Row>> {
     let mut query = connection.query(AssertSqlSafe(explain.to_owned()));
     for index in 0..question_marks(&recorded.sql) {
         query = query.bind(
@@ -74,7 +74,7 @@ fn sample(binding: &str) -> Option<String> {
     Some(unquoted.to_owned())
 }
 
-fn described(row: &AnyRow) -> String {
+fn described(row: &Row) -> String {
     row.column_names()
         .into_iter()
         .enumerate()
@@ -87,7 +87,7 @@ fn described(row: &AnyRow) -> String {
         .join(", ")
 }
 
-async fn postgres(connection: &AnyConnection, sql: &str) -> laravel::Result<Vec<String>> {
+async fn postgres(connection: &Connection, sql: &str) -> laravel::Result<Vec<String>> {
     let parameters = highest_placeholder(sql);
     if parameters == 0 {
         return lines(
@@ -131,7 +131,7 @@ pub struct QueryResult {
     pub rows: Vec<Vec<serde_json::Value>>,
 }
 
-pub async fn result(connection: &AnyConnection, sql: &str) -> laravel::Result<QueryResult> {
+pub async fn result(connection: &Connection, sql: &str) -> laravel::Result<QueryResult> {
     let rows = connection
         .query(AssertSqlSafe(format!(
             "select * from ({sql}) as debugbar_result limit 100"
@@ -150,7 +150,7 @@ pub async fn result(connection: &AnyConnection, sql: &str) -> laravel::Result<Qu
     Ok(QueryResult { columns, rows })
 }
 
-fn value(row: &AnyRow, column: usize) -> serde_json::Value {
+fn value(row: &Row, column: usize) -> serde_json::Value {
     use serde_json::Value;
 
     if let Ok(value) = row.try_get::<Option<i64>>(column) {
@@ -169,7 +169,7 @@ fn value(row: &AnyRow, column: usize) -> serde_json::Value {
     Value::String("(unsupported type)".to_owned())
 }
 
-fn lines(rows: &[AnyRow], column: usize) -> laravel::Result<Vec<String>> {
+fn lines(rows: &[Row], column: usize) -> laravel::Result<Vec<String>> {
     rows.iter().map(|row| row.try_get::<String>(column)).collect()
 }
 
