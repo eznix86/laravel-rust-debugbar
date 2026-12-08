@@ -89,11 +89,11 @@ async fn only_queries_with_visible_equal_bindings_count_as_duplicates(app: Appli
     let id = app.get("/bound").await.header("x-debugbar-id").unwrap().to_owned();
     let queries = app.get(format!("/_debugbar/requests/{id}")).await.json()["queries"].clone();
 
-    assert_eq!(queries[0]["bindings"], json!(["<Option<i32>>"]));
+    assert_eq!(queries[0]["bindings"], json!(["<i32>"]));
     assert_eq!(queries[0]["bindings_hidden"], true);
     assert_eq!(queries[0]["duplicate"], false);
     assert_eq!(queries[1]["duplicate"], false);
-    assert_eq!(queries[2]["bindings"], json!(["Some(3)"]));
+    assert_eq!(queries[2]["bindings"], json!(["3"]));
     assert_eq!(queries[2]["duplicate"], true);
     assert_eq!(queries[3]["duplicate"], true);
 }
@@ -333,7 +333,7 @@ async fn the_soft_limit_drops_details_and_the_hard_limit_drops_queries() {
 
     assert_eq!(record["queries"].as_array().unwrap().len(), 3);
     assert_eq!(record["queries_excluded"], 1);
-    assert_eq!(record["queries"][1]["bindings"], json!(["<Option<i32>>"]));
+    assert_eq!(record["queries"][1]["bindings"], json!(["<i32>"]));
     assert_eq!(record["queries"][2]["bindings"], json!([]));
     assert_eq!(record["queries"][2]["bindings_hidden"], true);
     let messages: Vec<&str> = record["messages"]
