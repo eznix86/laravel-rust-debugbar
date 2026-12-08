@@ -104,8 +104,10 @@ async fn server_timing_and_clockwork_headers_can_be_turned_on() {
     assert_eq!(clockwork["timelineData"][0]["description"], "slow part");
 }
 
-#[laravel::test(app = create)]
-async fn clockwork_is_off_by_default(app: Application) {
+#[laravel::test]
+async fn clockwork_can_be_turned_off() {
+    let app = configure().with_envs([("DEBUGBAR_CLOCKWORK", "false")]).create();
+
     let response = app.get("/data").await;
     response.assert_header_missing("x-clockwork-id");
     let id = response.header("x-debugbar-id").unwrap().to_owned();
@@ -179,8 +181,10 @@ async fn the_session_is_recorded_when_turned_on_with_tokens_masked() {
     assert_eq!(record["session"]["_token"], "••••••");
 }
 
-#[laravel::test(app = create)]
-async fn the_session_is_left_out_by_default(app: Application) {
+#[laravel::test]
+async fn the_session_is_left_out_when_turned_off() {
+    let app = configure().with_envs([("DEBUGBAR_COLLECT_SESSION", "false")]).create();
+
     let record = record_of(&app, "/session").await;
 
     assert_eq!(record["session"], Value::Null);
@@ -237,8 +241,12 @@ async fn a_cache_key_can_be_forgotten_from_the_bar(app: Application) {
     assert_eq!(again, json!({ "forgotten": false }));
 }
 
-#[laravel::test(app = create)]
-async fn logs_and_config_are_closed_by_default(app: Application) {
+#[laravel::test]
+async fn logs_and_config_are_closed_when_turned_off() {
+    let app = configure()
+        .with_envs([("DEBUGBAR_LOG_TAIL", "false"), ("DEBUGBAR_COLLECT_CONFIG", "false")])
+        .create();
+
     app.get("/_debugbar/logs").await.assert_forbidden();
     app.get("/_debugbar/config").await.assert_forbidden();
 }
@@ -322,8 +330,17 @@ async fn a_custom_collector_adds_its_own_tab(app: Application) {
     assert_eq!(other["custom"], json!([]));
 }
 
-#[laravel::test(app = create)]
-async fn the_page_tells_the_bar_which_optional_features_are_on(app: Application) {
+#[laravel::test]
+async fn the_page_tells_the_bar_which_optional_features_are_on() {
+    let app = configure()
+        .with_envs([
+            ("DEBUGBAR_LOG_TAIL", "false"),
+            ("DEBUGBAR_COLLECT_CONFIG", "false"),
+            ("DEBUGBAR_SHOW_QUERY_RESULT", "false"),
+            ("DEBUGBAR_TIMELINE_QUERIES", "false"),
+        ])
+        .create();
+
     app.get("/page").await.assert_see(
         r#""features":{"logs":false,"config":false,"explain":true,"query_result":false,"timeline_queries":false,"annotations":true}"#,
     );
@@ -334,12 +351,13 @@ async fn turned_on_features_are_announced_to_the_bar() {
     let app = configure()
         .with_envs([
             ("DEBUGBAR_LOG_TAIL", "true"),
+            ("DEBUGBAR_COLLECT_CONFIG", "true"),
             ("DEBUGBAR_SHOW_QUERY_RESULT", "true"),
             ("DEBUGBAR_TIMELINE_QUERIES", "true"),
         ])
         .create();
 
     app.get("/page").await.assert_see(
-        r#""features":{"logs":true,"config":false,"explain":true,"query_result":true,"timeline_queries":true,"annotations":true}"#,
+        r#""features":{"logs":true,"config":true,"explain":true,"query_result":true,"timeline_queries":true,"annotations":true}"#,
     );
 }

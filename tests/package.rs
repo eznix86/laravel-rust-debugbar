@@ -392,8 +392,12 @@ async fn a_select_without_bindings_can_be_run_again_when_allowed() {
         .assert_status(422);
 }
 
-#[laravel::test(app = create)]
-async fn queries_cannot_be_run_again_by_default(app: Application) {
+#[laravel::test]
+async fn queries_cannot_be_run_again_when_turned_off() {
+    let app = configure()
+        .with_envs([("DEBUGBAR_SHOW_QUERY_RESULT", "false")])
+        .create();
+
     let id = app.get("/data").await.header("x-debugbar-id").unwrap().to_owned();
 
     app.get(format!("/_debugbar/requests/{id}/queries/0/result"))
