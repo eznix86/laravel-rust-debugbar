@@ -14,7 +14,7 @@ backtrace = "0.3"
 chromiumoxide = { version = "0.9", optional = true, default-features = false }
 futures-util = { version = "0.3", default-features = false }
 http-body = "1"
-laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
+laravel-rust = { version = "0.3", default-features = false, features = ["database"] }
 laravel_http = { package = "laravel-rust-http", version = "0.2", default-features = false }
 libc = "0.2"
 redis = { version = "1.8", optional = true, default-features = false }
@@ -36,7 +36,7 @@ browser-tests = ["dep:chromiumoxide", "axum/tokio", "axum/http1", "tokio/net", "
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false }
-laravel-rust = { version = "0.2", default-features = false, features = ["database-sqlite", "database-mysql"] }
+laravel-rust = { version = "0.3", default-features = false, features = ["database-sqlite", "database-mysql"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [[test]]
