@@ -1,12 +1,10 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use backtrace::{Backtrace, BacktraceFrame};
 use laravel::Error;
+use laravel::errors::Frame as ErrorFrame;
 use laravel_http::error::ErrorInternals as _;
 use serde::{Deserialize, Serialize};
-
-use crate::queries::short_path;
 
 const MAX_FRAMES: usize = 50;
 
@@ -25,8 +23,8 @@ pub fn reporter(root: PathBuf) -> impl Fn(&Error) + Send + Sync + 'static {
         if !crate::recorder::current().is_some_and(|recorder| recorder.is_active()) {
             return;
         }
-        if let Some(trace) = error.trace() {
-            remember(frames(trace, &root));
+        if let Some(captured) = error.captured_frames() {
+            remember(frames(captured, &root));
         }
     }
 }
@@ -39,31 +37,22 @@ pub fn take_reported() -> Vec<Frame> {
     REPORTED.take()
 }
 
-pub fn frames(trace: &Backtrace, root: &Path) -> Vec<Frame> {
-    let mut trace = trace.clone();
-    trace.resolve();
+pub fn frames(frames: &[ErrorFrame], root: &Path) -> Vec<Frame> {
     let root = format!("{}/", root.display());
 
-    trace
-        .frames()
+    frames
         .iter()
-        .flat_map(BacktraceFrame::symbols)
-        .filter_map(|symbol| {
-            let file = symbol.filename()?.to_str()?;
-            let line = symbol.lineno()?;
-            let function = symbol
-                .name()
-                .map(|name| without_generics(&format!("{name:#}")))
-                .unwrap_or_default();
-            if file.starts_with("/rustc/") || file.contains("/lib/rustlib/src/") || function.starts_with("backtrace::")
-            {
+        .filter_map(|frame| {
+            let file = frame.file.as_deref()?;
+            let line = frame.line?;
+            if file.starts_with("/rustc/") || file.contains("/lib/rustlib/src/") {
                 return None;
             }
             let file = file.strip_prefix(&root).unwrap_or(file);
 
             Some(Frame {
-                function,
-                location: format!("{}:{line}", short_path(file)),
+                function: without_generics(frame.function.as_deref().unwrap_or_default()),
+                location: format!("{file}:{line}"),
             })
         })
         .take(MAX_FRAMES)
@@ -90,11 +79,14 @@ fn without_generics(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
-    use backtrace::Backtrace;
+    use laravel::Error;
+    use laravel::testing::prelude::*;
 
-    use super::{frames, without_generics};
+    use super::{reporter, take_reported, without_generics};
+    use crate::recorder::Recorder;
 
     #[test]
     fn a_function_name_drops_its_generic_arguments() {
@@ -104,17 +96,54 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_trace_keeps_the_function_and_the_location_relative_to_the_root() {
-        let trace = Backtrace::new_unresolved();
+    #[inline(never)]
+    fn a_failing_step() -> Error {
+        Error::msg("the payment gateway timed out")
+    }
 
-        let frames = frames(&trace, Path::new(env!("CARGO_MANIFEST_DIR")));
+    async fn reported(debug: &str) -> Vec<super::Frame> {
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_envs([("APP_DEBUG", debug)])
+            .create();
+        let recorder = Arc::new(Recorder::with_active(true));
 
+        app.scope(async || {
+            recorder
+                .scope(async {
+                    reporter(PathBuf::from(env!("CARGO_MANIFEST_DIR")))(&a_failing_step());
+                    take_reported()
+                })
+                .await
+        })
+        .await
+    }
+
+    #[laravel::test]
+    async fn a_captured_trace_keeps_the_function_and_the_location_relative_to_the_root() {
+        let frames = reported("true").await;
+
+        assert_eq!(
+            frames[0].function,
+            "laravel_rust_debugbar::trace::tests::a_failing_step"
+        );
+        assert!(frames[0].location.starts_with("src/trace.rs:"), "{frames:#?}");
         assert!(
-            frames.iter().any(|frame| frame.location.starts_with("src/trace.rs:")
-                && frame.function.contains("trace::tests::a_trace_keeps")),
+            frames
+                .iter()
+                .any(|frame| frame.function.contains("tokio::") && frame.location.starts_with("tokio-")),
             "{frames:#?}"
         );
-        assert!(frames.iter().all(|frame| !frame.location.starts_with("/rustc/")));
+        assert!(
+            frames
+                .iter()
+                .all(|frame| !frame.location.starts_with("/rustc/") && !frame.location.contains("/lib/rustlib/")),
+            "{frames:#?}"
+        );
+    }
+
+    #[laravel::test]
+    async fn an_error_without_a_captured_trace_leaves_no_frames() {
+        assert!(reported("false").await.is_empty());
     }
 }
