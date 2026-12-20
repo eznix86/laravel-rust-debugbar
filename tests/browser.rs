@@ -77,6 +77,10 @@ async fn fixture_page() -> laravel::Result<impl IntoResponse> {
     ))
 }
 
+async fn failing_page() -> laravel::Result<&'static str> {
+    Err(laravel::Error::msg("the payment gateway timed out"))
+}
+
 async fn record_fixture_activity() -> laravel::Result<()> {
     let pause = || tokio::time::sleep(Duration::from_millis(5));
     pause().await;
@@ -99,10 +103,12 @@ async fn start() -> Fixture {
         .with_envs([
             ("DEBUGBAR_STORAGE", "file"),
             ("DEBUGBAR_STORAGE_PATH", directory.to_str().unwrap()),
+            ("APP_DEBUG", "true"),
         ])
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/fixture", fixture_page);
+                route.get("/failing", failing_page);
             });
         })
         .create();
@@ -212,6 +218,18 @@ impl Fixture {
             "!!document.querySelector({})",
             serde_json::to_string(ready).unwrap()
         ))
+        .await;
+    }
+
+    async fn show_error_page(&self) {
+        step(
+            "open the failing page",
+            self.page.goto(format!("{}/failing", self.base)),
+        )
+        .await;
+        self.wait_for(
+            r#"!!document.querySelector('.laravel-error') && !!document.querySelector('#laravel-debugbar [data-tab="request"]')"#,
+        )
         .await;
     }
 
@@ -519,4 +537,91 @@ async fn in_the_side_dock_the_queries_tab_does_not_scroll_sideways_and_keeps_eve
         assert_eq!(got["scrolls"], false, "the Queries tab scrolls sideways at {width}px");
         assert_eq!(number("outside"), 0.0, "buttons outside the bar at {width}px");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_debugbar_stays_usable_on_the_error_page() {
+    let fixture = start().await;
+    fixture.show_error_page().await;
+
+    let tab_is_on_top: bool = fixture
+        .eval(
+            "(() => { \
+             const box = document.querySelector('[data-tab=\"request\"]').getBoundingClientRect(); \
+             const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2); \
+             return !!hit?.closest('#laravel-debugbar') })()",
+        )
+        .await;
+    assert!(tab_is_on_top, "the error page covers the Request tab of the bar");
+
+    fixture.click(r#"[data-tab="request"]"#).await;
+    fixture
+        .wait_for("document.getElementById('laravel-debugbar').classList.contains('is-open') && !!document.querySelector('.dbb-body')")
+        .await;
+
+    let got: HashMap<String, f64> = fixture
+        .eval(
+            "(() => { \
+             const overlay = document.querySelector('.laravel-error'); \
+             overlay.scrollTop = overlay.scrollHeight; \
+             const bar = document.getElementById('laravel-debugbar').getBoundingClientRect(); \
+             const panel = document.querySelector('.dbb-body').getBoundingClientRect(); \
+             const hit = document.elementFromPoint(panel.x + panel.width / 2, panel.y + panel.height / 2); \
+             return { \
+               panelOnTop: hit?.closest('#laravel-debugbar') ? 1 : 0, \
+               contentBottom: overlay.querySelector('main').getBoundingClientRect().bottom, \
+               barTop: bar.top \
+             } })()",
+        )
+        .await;
+
+    assert_eq!(got["panelOnTop"], 1.0, "the error page covers the open panel");
+    assert!(
+        got["contentBottom"] <= got["barTop"] + 0.5,
+        "got the end of the error page at {}, want it above the bar at {}",
+        got["contentBottom"],
+        got["barTop"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn annotation_markers_show_above_the_error_page_and_stay_under_the_debugbar() {
+    let fixture = start().await;
+    fixture.show_error_page().await;
+    let on_top = |selector: &str, container: &str| {
+        format!(
+            "(() => {{ const box = document.querySelector({}).getBoundingClientRect(); \
+             const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2); \
+             return !!hit?.closest({}) }})()",
+            serde_json::to_string(selector).unwrap(),
+            serde_json::to_string(container).unwrap()
+        )
+    };
+
+    let button_on_top: bool = fixture
+        .eval(&on_top(
+            r#"#laravel-debugbar [data-action="annotate"]"#,
+            "#laravel-debugbar",
+        ))
+        .await;
+    assert!(button_on_top, "the error page covers the Annotate button of the bar");
+
+    fixture.annotate(".laravel-error h1", "Name the exception").await;
+    let pin_on_top: bool = fixture.eval(&on_top(".dbb-pin", "#dbb-annotations")).await;
+    assert!(pin_on_top, "the error page covers the annotation marker");
+
+    fixture.click(".dbb-pin").await;
+    fixture.wait_for("!document.querySelector('.dbb-popup').hidden").await;
+    let bar_over_popup: bool = fixture
+        .eval(
+            "(() => { \
+             const tab = document.querySelector('#laravel-debugbar [data-tab=\"request\"]').getBoundingClientRect(); \
+             const popup = document.querySelector('.dbb-popup'); \
+             popup.style.left = tab.left + 'px'; \
+             popup.style.top = tab.top + 'px'; \
+             const hit = document.elementFromPoint(tab.left + tab.width / 2, tab.top + tab.height / 2); \
+             return !!hit?.closest('#laravel-debugbar') })()",
+        )
+        .await;
+    assert!(bar_over_popup, "the annotation popup covers the debugbar");
 }
