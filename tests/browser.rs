@@ -1,6 +1,7 @@
 #[allow(dead_code)]
 mod common;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -42,6 +43,7 @@ document.getElementById('react')['__reactFiber$test'] = {
 
 struct Fixture {
     page: Page,
+    base: String,
     _browser: Browser,
     directory: Folder,
 }
@@ -65,12 +67,29 @@ fn app_root() -> &'static Path {
     })
 }
 
-async fn fixture_page() -> impl IntoResponse {
+async fn fixture_page() -> laravel::Result<impl IntoResponse> {
+    record_fixture_activity().await?;
     let vue_file = app_root().join("resources/js/Card.vue");
-    (
+
+    Ok((
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         FIXTURE.replace("VUE_FILE", &serde_json::to_string(&vue_file).unwrap()),
-    )
+    ))
+}
+
+async fn record_fixture_activity() -> laravel::Result<()> {
+    let pause = || tokio::time::sleep(Duration::from_millis(5));
+    pause().await;
+    laravel_rust_debugbar::measure("outer work", async {
+        pause().await;
+        laravel_rust_debugbar::measure("inner work", pause()).await;
+    })
+    .await;
+    let connection = laravel::db::default_connection()?;
+    connection.query("select 1").scalar::<i64>().await?;
+    connection.query("pragma user_version").scalar::<i64>().await?;
+
+    Ok(())
 }
 
 async fn start() -> Fixture {
@@ -109,6 +128,7 @@ async fn start() -> Fixture {
     let page = browser.new_page(format!("{base}/fixture")).await.unwrap();
     let fixture = Fixture {
         page,
+        base,
         _browser: browser,
         directory: Folder(directory),
     };
@@ -180,6 +200,19 @@ impl Fixture {
             assert!(Instant::now() < deadline, "the page never satisfied {script}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    async fn show_bar(&self, tab: &str, dock: &str, width: u32, ready: &str) {
+        let saved = serde_json::json!({ "view": "open", "tab": tab, "dock": dock, "width": width }).to_string();
+        let saved = serde_json::to_string(&saved).unwrap();
+        self.eval::<bool>(&format!("(localStorage.setItem('laravel-debugbar', {saved}), true)"))
+            .await;
+        step("open the page", self.page.goto(format!("{}/fixture", self.base))).await;
+        self.wait_for(&format!(
+            "!!document.querySelector({})",
+            serde_json::to_string(ready).unwrap()
+        ))
+        .await;
     }
 
     async fn annotate(&self, selector: &str, note: &str) {
@@ -337,4 +370,153 @@ async fn resolving_a_note_from_another_process_removes_its_marker_without_a_relo
         fixture.eval::<bool>("window.__stayed === performance.timeOrigin").await,
         "the page reloaded"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_buttons_of_a_query_row_end_at_the_edge_of_the_toolbar_with_or_without_explain() {
+    let fixture = start().await;
+    fixture
+        .show_bar("queries", "bottom", 0, ".dbb-table .dbb-actions .dbb-action")
+        .await;
+
+    let edges: HashMap<String, f64> = fixture
+        .eval(
+            "(() => { \
+             const right = (element) => element.getBoundingClientRect().right; \
+             const rows = [...document.querySelectorAll('.dbb-table tr')]; \
+             const lastButton = (row) => [...row.querySelectorAll('.dbb-actions .dbb-action')].at(-1); \
+             return { \
+               toolbar: right(document.querySelector('.dbb-toolbar .dbb-group')), \
+               divider: right(document.querySelector('.dbb-table')), \
+               withExplain: right(lastButton(rows.find((row) => row.querySelector('[data-action=\"explain\"]')))), \
+               withoutExplain: right(lastButton(rows.find((row) => !row.querySelector('[data-action=\"explain\"]')))) \
+             } })()",
+        )
+        .await;
+
+    let misaligned: Vec<String> = ["divider", "withExplain", "withoutExplain"]
+        .into_iter()
+        .filter(|name| (edges[*name] - edges["toolbar"]).abs() > 0.5)
+        .map(|name| format!("{name} ends at {}", edges[name]))
+        .collect();
+    assert!(
+        misaligned.is_empty(),
+        "got {misaligned:?}, want the edge of the toolbar at {}",
+        edges["toolbar"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timeline_labels_start_at_the_same_left_edge_in_the_bottom_dock() {
+    let fixture = start().await;
+    fixture
+        .show_bar("timeline", "bottom", 0, ".dbb-tl-row .dbb-tl-bar")
+        .await;
+
+    let lefts: HashMap<String, Vec<f64>> = fixture
+        .eval(
+            "(() => { \
+             const rows = [...document.querySelectorAll('.dbb-tl-row:not(.dbb-tl-axis)')]; \
+             const left = (row, selector) => row.querySelector(selector).getBoundingClientRect().left; \
+             return { \
+               labels: rows.map((row) => left(row, '.dbb-tl-label')), \
+               bars: rows.map((row) => left(row, '.dbb-tl-bar')) \
+             } })()",
+        )
+        .await;
+
+    let spread = |values: &[f64]| {
+        values.iter().cloned().fold(f64::MIN, f64::max) - values.iter().cloned().fold(f64::MAX, f64::min)
+    };
+    assert!(
+        lefts["labels"].len() >= 3 && spread(&lefts["bars"]) >= 20.0,
+        "got labels at {:?} and bars at {:?}, want rows whose bars start apart",
+        lefts["labels"],
+        lefts["bars"]
+    );
+    assert!(
+        spread(&lefts["labels"]) <= 0.5,
+        "got labels at {:?}, want the same left edge",
+        lefts["labels"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_side_dock_a_timeline_label_sits_above_its_track_and_the_timeline_does_not_scroll_sideways() {
+    let fixture = start().await;
+    for width in [440_u32, 280] {
+        fixture
+            .show_bar("timeline", "right", width, ".dbb-tl-row .dbb-tl-bar")
+            .await;
+
+        let got: HashMap<String, serde_json::Value> = fixture
+            .eval(
+                "(() => { \
+                 const body = document.querySelector('.dbb-body'); \
+                 const rows = [...document.querySelectorAll('.dbb-tl-row:not(.dbb-tl-axis)')]; \
+                 return { \
+                   dock: document.getElementById('laravel-debugbar').getBoundingClientRect().width, \
+                   scrolls: body.scrollWidth > body.clientWidth, \
+                   overlapping: rows.filter((row) => { \
+                     const label = row.querySelector('.dbb-tl-label').getBoundingClientRect(); \
+                     const track = row.querySelector('.dbb-tl-track').getBoundingClientRect(); \
+                     return label.bottom > track.top + 0.5; \
+                   }).length, \
+                   rows: rows.length \
+                 } })()",
+            )
+            .await;
+
+        let number = |name: &str| got[name].as_f64().unwrap();
+        assert!(
+            (number("dock") - f64::from(width)).abs() <= 1.0 && number("rows") >= 3.0,
+            "got a dock {} wide with {} rows, want {width} wide with timeline rows",
+            number("dock"),
+            number("rows")
+        );
+        assert_eq!(
+            number("overlapping"),
+            0.0,
+            "labels overlapping their track at {width}px"
+        );
+        assert_eq!(got["scrolls"], false, "the timeline scrolls sideways at {width}px");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_side_dock_the_queries_tab_does_not_scroll_sideways_and_keeps_every_button_inside_the_bar() {
+    let fixture = start().await;
+    for width in [440_u32, 280] {
+        fixture
+            .show_bar("queries", "right", width, ".dbb-table .dbb-actions .dbb-action")
+            .await;
+
+        let got: HashMap<String, serde_json::Value> = fixture
+            .eval(
+                "(() => { \
+                 const body = document.querySelector('.dbb-body'); \
+                 const bar = document.getElementById('laravel-debugbar').getBoundingClientRect(); \
+                 const buttons = [...document.querySelectorAll('.dbb-table .dbb-actions .dbb-action')]; \
+                 return { \
+                   dock: bar.width, \
+                   scrolls: body.scrollWidth > body.clientWidth, \
+                   buttons: buttons.length, \
+                   outside: buttons.filter((button) => { \
+                     const box = button.getBoundingClientRect(); \
+                     return box.left < bar.left || box.right > bar.right; \
+                   }).length \
+                 } })()",
+            )
+            .await;
+
+        let number = |name: &str| got[name].as_f64().unwrap();
+        assert!(
+            (number("dock") - f64::from(width)).abs() <= 1.0 && number("buttons") >= 4.0,
+            "got a dock {} wide with {} buttons, want {width} wide with the buttons of every row",
+            number("dock"),
+            number("buttons")
+        );
+        assert_eq!(got["scrolls"], false, "the Queries tab scrolls sideways at {width}px");
+        assert_eq!(number("outside"), 0.0, "buttons outside the bar at {width}px");
+    }
 }
