@@ -61,18 +61,23 @@ pub fn frames(frames: &[ErrorFrame], root: &Path) -> Vec<Frame> {
 
 fn without_generics(name: &str) -> String {
     let mut depth = 0_usize;
+    let mut previous = '\0';
 
     name.chars()
-        .filter(|character| match character {
-            '<' => {
-                depth += 1;
-                false
-            }
-            '>' => {
-                depth = depth.saturating_sub(1);
-                false
-            }
-            _ => depth == 0,
+        .filter(|&character| {
+            let kept = match character {
+                '<' => {
+                    depth += 1;
+                    false
+                }
+                '>' if previous != '-' => {
+                    depth = depth.saturating_sub(1);
+                    false
+                }
+                _ => depth == 0,
+            };
+            previous = character;
+            kept
         })
         .collect()
 }
@@ -93,6 +98,16 @@ mod tests {
         assert_eq!(
             without_generics("pipeline::{async_block#0}<app::Inertia<app::Handle>>"),
             "pipeline::{async_block#0}"
+        );
+    }
+
+    #[test]
+    fn a_function_type_among_the_generic_arguments_does_not_end_them() {
+        assert_eq!(
+            without_generics(
+                "{async_block#1}<fn() -> app::http::handlers::debugbar_demo::fail::{async_fn_env#0}, app::http::handlers::debugbar_demo::fail::{async_fn_env#0}>"
+            ),
+            "{async_block#1}"
         );
     }
 
