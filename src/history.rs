@@ -53,9 +53,19 @@ pub enum ActivityKind {
     Views,
     Http,
     Exceptions,
+    Notification,
+    Broadcast,
 }
 
 impl ActivityKind {
+    pub(crate) fn of_line(target: &str, message: &str) -> Option<Self> {
+        match (target, message) {
+            ("laravel::sms", "SMS sent") => Some(Self::Notification),
+            ("laravel::broadcast", "Broadcasting event") => Some(Self::Broadcast),
+            _ => Self::of_target(target),
+        }
+    }
+
     pub fn of_target(target: &str) -> Option<Self> {
         match target {
             "laravel::cache" => Some(Self::Cache),

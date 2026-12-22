@@ -140,6 +140,8 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | Measure parameters | done | S | `measure_with(label, params, future)` |
 | Grouped measures (Nx, total, percent) | done | UI | |
 | Views, mail, cache, HTTP client on timeline | done | UI | entries with a duration |
+| Timeline as a trace view | done | UI | fixed name column, zoom to 8x, duration by its bar, slowest badge, collapsible tree, an icon per kind |
+| Mail, notification, broadcast and cache with their driver on the timeline | done | UI | SMS and the log broadcast driver only; no duration shows as a dot |
 
 ## Exceptions
 
