@@ -201,6 +201,8 @@ impl Middleware for CollectRequests {
         let (request, request_body) = self.body(request).await?;
 
         let recorder = Arc::new(Recorder::with_active(self.active));
+        #[cfg(feature = "ai")]
+        crate::ai_trace::follow(&recorder);
         let usage = memory::installed().then(|| Arc::new(Usage::default()));
         let running = recorder.clone().scope(next.run(request));
         let response = match &usage {
@@ -303,9 +305,12 @@ impl Middleware for CollectRequests {
             let mut record = record;
             Body::new(OnEnd::new(body, move || {
                 record.duration_ms = milliseconds(recorder.elapsed());
+                record.ai = recorder.take_ai();
                 store_soon(app, history, record, collected);
             }))
         } else {
+            let mut record = record;
+            record.ai = recorder.take_ai();
             if let Err(error) = self.history.store(record, collected).await {
                 warn_unstored(&error);
             }

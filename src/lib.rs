@@ -1,3 +1,7 @@
+#[cfg(feature = "ai")]
+mod ai_listeners;
+#[cfg(feature = "ai")]
+mod ai_trace;
 mod annotations;
 mod api;
 mod commands;
@@ -36,7 +40,8 @@ pub use api::{
 pub use commands::{Clear, Find, Get, Queries};
 pub use config::DebugbarConfig;
 pub use history::{
-    Activity, ActivityKind, Filter, History, Measure, Message, Query, RecordKind, RequestRecord, RequestSummary,
+    Activity, ActivityKind, AiKind, AiSpan, AiUsage, Filter, History, Measure, Message, Query, RecordKind,
+    RequestRecord, RequestSummary,
 };
 pub use memory::CountingAllocator;
 pub use messages::MessagesLayer;
@@ -84,6 +89,8 @@ impl ServiceProvider for DebugbarServiceProvider {
         }
 
         app.errors().report_all(trace::reporter(root()));
+        #[cfg(feature = "ai")]
+        ai_listeners::listen(app.events());
 
         let prefix = settings.prefix();
         app.routing().assets("debugbar", laravel::embed!("resources/assets"));
