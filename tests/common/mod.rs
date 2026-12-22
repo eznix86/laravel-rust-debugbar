@@ -99,7 +99,20 @@ pub async fn record_of(app: &Application, path: &str) -> Value {
     app.get(format!("/_debugbar/requests/{id}")).await.json()
 }
 
+pub async fn notify() -> laravel::Result<&'static str> {
+    let message = laravel::mail::Message::new().subject("Shipped").text("On its way");
+    laravel::mail::to("taylor@example.com").send(message).await?;
+    laravel::sms::to("+15555550123").send("Your order shipped").await?;
+    laravel::broadcast::public("orders")
+        .send_now("OrderShipped", json!({ "order": 42 }))
+        .via("log")
+        .await?;
+
+    Ok("sent")
+}
+
 pub fn extra_routes(route: &mut laravel::routing::Router) {
+    route.get("/notify", notify);
     route.get("/api", api);
     route.get("/redirect", redirect);
     route.get("/disabled", disabled);

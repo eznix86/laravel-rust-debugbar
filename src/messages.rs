@@ -45,6 +45,8 @@ impl MessagesLayer {
     }
 }
 
+struct SendStarted(Instant);
+
 struct SpanRecording {
     app: Option<laravel::context::Context>,
     recorder: Arc<Recorder>,
@@ -54,10 +56,23 @@ struct SpanRecording {
 
 impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLayer {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        let metadata = attributes.metadata();
+        if matches!(
+            (metadata.target(), metadata.name()),
+            ("laravel::mail", "mail") | ("laravel::sms", "sms")
+        ) {
+            let mut fields = Fields::default();
+            attributes.record(&mut fields);
+            if matches!(fields.value("otel.name"), Some("mail.send" | "sms.send"))
+                && let Some(span) = context.span(id)
+            {
+                span.extensions_mut().insert(SendStarted(Instant::now()));
+            }
+            return;
+        }
         let Some(history) = &self.history else {
             return;
         };
-        let metadata = attributes.metadata();
         let kind = match (metadata.target(), metadata.name()) {
             ("laravel::console", "command") => RecordKind::Command,
             ("laravel::queue", "job") => RecordKind::Job,
@@ -161,6 +176,9 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
             return;
         };
         let at = Instant::now();
+        let send_started = context.event_scope(event).and_then(|mut scope| {
+            scope.find_map(|span| span.extensions().get::<SendStarted>().map(|started| started.0))
+        });
 
         let mut fields = Fields::default();
         event.record(&mut fields);
@@ -175,13 +193,21 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
             }
         }
 
+        let sent = matches!(
+            (target, fields.message.as_str()),
+            ("laravel::mail", "Mail sent") | ("laravel::sms", "SMS sent")
+        );
+
         recorder.collect(|recorder, collected| {
             let at_ms = recorder.since_start(at);
+            let sending_ms = send_started
+                .filter(|_| sent)
+                .map(|started| milliseconds(at.saturating_duration_since(started)));
 
-            match ActivityKind::of_target(target) {
+            match ActivityKind::of_line(target, &fields.message) {
                 Some(kind) => collected.activity.push(Activity {
                     kind,
-                    duration_ms: fields.duration_ms(),
+                    duration_ms: fields.duration_ms().or(sending_ms),
                     code: (kind == ActivityKind::Exceptions)
                         .then(|| fields.value("location").and_then(crate::api::snippet))
                         .flatten(),
@@ -355,6 +381,31 @@ mod tests {
         );
         assert_eq!(collected.activity[2].duration_ms, None);
         assert!(collected.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sent_line_takes_its_duration_from_the_send_span_and_has_none_without_one() {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
+        let recorder = Arc::new(Recorder::with_active(true));
+        let slowly = |name: &'static str| {
+            let span = tracing::debug_span!(target: "laravel::mail", "mail", otel.name = name);
+            span.in_scope(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                tracing::debug!(target: "laravel::mail", mailer = "log", "Mail sent");
+            });
+        };
+
+        recorder
+            .clone()
+            .scope(async {
+                slowly("mail.render");
+                slowly("mail.send");
+            })
+            .await;
+
+        let activity = recorder.take().activity;
+        assert_eq!(activity[0].duration_ms, None);
+        assert!(activity[1].duration_ms.is_some_and(|duration| duration >= 20.0));
     }
 
     #[tokio::test]
