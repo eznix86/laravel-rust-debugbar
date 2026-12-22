@@ -143,6 +143,17 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | Timeline as a trace view | done | UI | fixed name column, zoom to 8x, duration by its bar, slowest badge, collapsible tree, an icon per kind |
 | Mail, notification, broadcast and cache with their driver on the timeline | done | UI | SMS and the log broadcast driver only; no duration shows as a dot |
 
+## AI
+
+Needs the `ai` cargo feature.
+
+| Feature | Status | Side | Note |
+|---|---|---|---|
+| Agent runs, model calls and tool calls on the timeline, with tokens | done | S, UI | nested by who called whom; streamed runs, jobs and commands too |
+| AI tab: totals, then each run with its steps and tools | done | UI | shown only when the request used AI |
+| Embeddings, classification, images, audio, transcription | done | S, UI | one row each |
+| Prompts, answers, tool arguments and tool results | wontfix | | never stored |
+
 ## Exceptions
 
 | Feature | Status | Side | Note |

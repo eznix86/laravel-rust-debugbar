@@ -13,6 +13,8 @@ pub struct Recorder {
     started: Instant,
     active: AtomicBool,
     collected: Mutex<Collected>,
+    #[cfg(feature = "ai")]
+    ai: Mutex<crate::ai_trace::AiTrace>,
 }
 
 pub struct PendingMeasure {
@@ -40,6 +42,8 @@ impl Recorder {
             started: Instant::now(),
             active: AtomicBool::new(active),
             collected: Mutex::default(),
+            #[cfg(feature = "ai")]
+            ai: Mutex::default(),
         }
     }
 
@@ -65,6 +69,18 @@ impl Recorder {
 
     pub fn take(&self) -> Collected {
         std::mem::take(&mut *self.collected.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    #[cfg(feature = "ai")]
+    pub fn trace_ai(&self, add: impl FnOnce(&Self, &mut crate::ai_trace::AiTrace)) {
+        add(self, &mut self.ai.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    pub fn take_ai(&self) -> Vec<crate::history::AiSpan> {
+        #[cfg(feature = "ai")]
+        return std::mem::take(&mut *self.ai.lock().unwrap_or_else(PoisonError::into_inner)).finish();
+        #[cfg(not(feature = "ai"))]
+        Vec::new()
     }
 
     pub fn collect(&self, add: impl FnOnce(&Self, &mut Collected)) {

@@ -100,6 +100,49 @@ pub struct CodeSnippet {
     pub lines: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiKind {
+    Agent,
+    Model,
+    Tool,
+    Embeddings,
+    Classification,
+    Image,
+    Audio,
+    Transcription,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub reasoning_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiSpan {
+    pub kind: AiKind,
+    pub name: String,
+    pub provider: String,
+    pub model: String,
+    pub start_ms: f64,
+    pub duration_ms: Option<f64>,
+    #[serde(default)]
+    pub parent: Option<usize>,
+    #[serde(default)]
+    pub usage: Option<AiUsage>,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub failovers: Vec<String>,
+    #[serde(default)]
+    pub approvals: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomTab {
     pub name: String,
@@ -169,6 +212,8 @@ pub struct RequestRecord {
     pub measures: Vec<Measure>,
     #[serde(default)]
     pub custom: Vec<CustomTab>,
+    #[serde(default)]
+    pub ai: Vec<AiSpan>,
 }
 
 impl RequestRecord {
@@ -205,6 +250,7 @@ impl RequestRecord {
             activity: Vec::new(),
             measures: Vec::new(),
             custom: Vec::new(),
+            ai: Vec::new(),
         }
     }
 
@@ -342,6 +388,9 @@ impl History {
             record.inertia_component = None;
             record.inertia_props = None;
             record.inertia_page_file = None;
+        }
+        if off("ai") {
+            record.ai.clear();
         }
         record.activity.retain(|activity| {
             let name = serde_json::to_value(activity.kind)

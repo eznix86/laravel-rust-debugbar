@@ -13,8 +13,8 @@ axum = { version = "0.8", default-features = false }
 chromiumoxide = { version = "0.9", optional = true, default-features = false }
 futures-util = { version = "0.3", default-features = false }
 http-body = "1"
-laravel-rust = { version = "0.4", default-features = false, features = ["database"] }
-laravel_http = { package = "laravel-rust-http", version = "0.4", default-features = false }
+laravel-rust = { version = "0.5", default-features = false, features = ["database"] }
+laravel_http = { package = "laravel-rust-http", version = "0.5", default-features = false }
 libc = "0.2"
 redis = { version = "1.8", optional = true, default-features = false }
 rusqlite = { version = "0.43", optional = true }
@@ -31,13 +31,18 @@ mysql = ["laravel-rust/database-mysql"]
 sqlite = ["laravel-rust/database-sqlite"]
 sqlite-storage = ["dep:rusqlite"]
 redis-storage = ["dep:redis"]
+ai = ["laravel-rust/ai"]
 browser-tests = ["dep:chromiumoxide", "axum/tokio", "axum/http1", "tokio/net", "tokio/rt-multi-thread"]
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false }
-laravel-rust = { version = "0.4", default-features = false, features = ["database-sqlite", "database-mysql"] }
+laravel-rust = { version = "0.5", default-features = false, features = ["database-sqlite", "database-mysql"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [[test]]
 name = "browser"
 required-features = ["browser-tests"]
+
+[[test]]
+name = "ai"
+required-features = ["ai"]

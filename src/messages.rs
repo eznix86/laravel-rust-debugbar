@@ -70,6 +70,11 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
             }
             return;
         }
+        #[cfg(feature = "ai")]
+        if metadata.target().starts_with("laravel::ai") {
+            crate::ai_trace::span_opened(attributes, id, &context, span_scope_recorder(id, &context));
+            return;
+        }
         let Some(history) = &self.history else {
             return;
         };
@@ -101,13 +106,21 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
             .collect();
 
         if let Some(span) = context.span(id) {
+            let recorder = Arc::new(Recorder::with_active(!self.inactive));
+            #[cfg(feature = "ai")]
+            crate::ai_trace::follow(&recorder);
             span.extensions_mut().insert(SpanRecording {
                 app: laravel::context::Context::current(),
-                recorder: Arc::new(Recorder::with_active(!self.inactive)),
+                recorder,
                 record,
                 failed: false,
             });
         }
+    }
+
+    #[cfg(feature = "ai")]
+    fn on_exit(&self, id: &Id, context: Context<'_, S>) {
+        crate::ai_trace::span_exited(id, &context);
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
@@ -153,6 +166,7 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
         if failed && record.status == 0 {
             record.status = 1;
         }
+        record.ai = recorder.take_ai();
         crate::history::store_soon(app, history.clone(), record, recorder.take());
     }
 
@@ -228,6 +242,18 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
             }
         });
     }
+}
+
+#[cfg(feature = "ai")]
+fn span_scope_recorder<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
+    id: &Id,
+    context: &Context<'_, S>,
+) -> Option<Arc<Recorder>> {
+    context.span(id)?.scope().find_map(|span| {
+        span.extensions()
+            .get::<SpanRecording>()
+            .map(|recording| recording.recorder.clone())
+    })
 }
 
 pub fn span_recorder() -> Option<Arc<Recorder>> {

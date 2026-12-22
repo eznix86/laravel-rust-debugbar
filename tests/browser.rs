@@ -137,6 +137,13 @@ async fn send_concepts() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn ai_page() -> laravel::Result<impl IntoResponse> {
+    Ok((
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        FIXTURE.replace("VUE_FILE", "''"),
+    ))
+}
+
 async fn failing_page() -> laravel::Result<&'static str> {
     Err(laravel::Error::msg("the payment gateway timed out"))
 }
@@ -167,6 +174,26 @@ const PINNED_TIMES: &str = r#"(() => {
     const response = await send(...args);
     if (!/\/requests\/\d+$/.test(String(args[0])) || !response.ok) return response;
     const record = await response.json();
+    if (record.uri === '/ai') {
+      const span = (kind, name, parent, start_ms, duration_ms, extra = {}) => ({ kind, name, parent, start_ms, duration_ms, provider: kind === 'tool' ? '' : 'scripted', model: kind === 'tool' ? '' : 'scripted-1', usage: null, finish_reason: null, error: null, failovers: [], approvals: [], ...extra });
+      const usage = (input_tokens, output_tokens, cached_tokens = 0, reasoning_tokens = 0) => ({ usage: { input_tokens, output_tokens, cached_tokens, reasoning_tokens } });
+      record.duration_ms = 5000;
+      record.activity = [];
+      record.queries = [];
+      record.measures = [{ label: 'load rows', start_ms: 1400, duration_ms: 5, params: [] }];
+      record.ai = [
+        span('agent', 'concierge', null, 100, 3400, { ...usage(1000, 300), finish_reason: 'model' }),
+        span('model', 'scripted-1', 0, 110, 500, usage(400, 50)),
+        span('tool', 'look_up', 0, 620, 900),
+        span('tool', 'forecast', 0, 630, 1200),
+        span('model', 'scripted-1', 0, 1900, 400, { ...usage(600, 250, 128, 40), finish_reason: 'stop' }),
+        span('tool', 'explode', 0, 2310, 100, { error: 'closed <img src=x>' }),
+        span('agent', 'helper', 2, 640, 700, usage(40, 5)),
+        span('model', 'scripted-1', 6, 650, 600, usage(40, 5)),
+        span('embeddings', 'Embeddings', null, 3600, 200, usage(12, 0)),
+      ];
+      return new Response(JSON.stringify(record), response);
+    }
     if (record.uri !== '/timeline') return new Response(JSON.stringify(record), response);
     record.duration_ms = 200;
     for (const measure of record.measures) [measure.start_ms, measure.duration_ms] = times[measure.label];
@@ -191,6 +218,7 @@ async fn start() -> Fixture {
                 route.get("/fixture", fixture_page);
                 route.get("/failing", failing_page);
                 route.get("/timeline", timeline_page);
+                route.get("/ai", ai_page);
                 route.get("/concepts", concepts_page);
             });
         })
@@ -1048,4 +1076,87 @@ async fn an_item_without_a_duration_is_a_dot_with_no_duration_text_percent_badge
             .contains(&serde_json::json!("Broadcast")),
         "{got}"
     );
+}
+
+async fn show_ai(fixture: &Fixture, tab: &str) {
+    let saved = serde_json::json!({ "view": "open", "tab": tab, "height": 600 }).to_string();
+    let saved = serde_json::to_string(&saved).unwrap();
+    fixture
+        .eval::<bool>(&format!("(localStorage.setItem('laravel-debugbar', {saved}), true)"))
+        .await;
+    step(
+        "pin the AI activity",
+        fixture.page.evaluate_on_new_document(PINNED_TIMES),
+    )
+    .await;
+    step("open the page", fixture.page.goto(format!("{}/ai", fixture.base))).await;
+    fixture
+        .wait_for("!!document.querySelector('[data-tab=\"ai\"]') && !!document.querySelector('.dbb-timeline, .dbb-ai')")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ai_runs_form_a_tree_by_who_called_whom_and_other_work_sits_under_the_shortest_row_around_it() {
+    let fixture = start().await;
+    show_ai(&fixture, "timeline").await;
+
+    let rows: serde_json::Value = fixture
+        .eval(
+            r#"(() => [...document.querySelectorAll('.dbb-tl-row[data-tip]')].map((row) => [
+	row.querySelectorAll('.dbb-tl-guide').length,
+	row.querySelector('.dbb-tl-name').textContent,
+	row.querySelector('.dbb-tl-ms')?.textContent ?? '',
+	[row.classList.contains('is-failed') ? 'failed' : '', row.querySelector('.dbb-tl-slowest') ? 'slowest' : ''].join(''),
+]))()"#,
+        )
+        .await;
+
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            [0, "Request", "5.00s", ""],
+            [1, "concierge", "3.40s · 1.3K tok", ""],
+            [2, "scripted-1", "500ms · 450 tok", ""],
+            [2, "look_up", "900ms", ""],
+            [3, "helper", "700ms · 45 tok", ""],
+            [4, "scripted-1", "600ms · 45 tok", ""],
+            [3, "load rows", "5.00ms", ""],
+            [2, "forecast", "1.20s", "slowest"],
+            [2, "scripted-1", "400ms · 850 tok", ""],
+            [2, "explode", "100ms", "failed"],
+            [1, "Embeddings", "200ms · 12 tok", ""]
+        ])
+    );
+    let tip: (bool, usize) = fixture.eval(r#"(() => { const row = [...document.querySelectorAll('.dbb-tl-row.is-failed')][0]; return [row.querySelector('.dbb-tip-source').textContent.includes('closed <img src=x>'), row.querySelectorAll('img').length]; })()"#).await;
+    assert_eq!(tip, (true, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ai_tab_sums_each_call_once_and_lists_every_run() {
+    let fixture = start().await;
+    show_ai(&fixture, "ai").await;
+
+    let strip: Vec<String> = fixture.eval(r#"[...document.querySelectorAll('.dbb-ai-summary > div')].map((item) => item.querySelector('dt').textContent + ' ' + item.querySelector('dd').textContent)"#).await;
+    assert_eq!(
+        strip,
+        [
+            "Duration 3.60s",
+            "Tokens 1.4K",
+            "LLM calls 3",
+            "Tool calls 3",
+            "Errors 1"
+        ]
+    );
+    let runs: Vec<String> = fixture
+        .eval(r#"[...document.querySelectorAll('.dbb-ai-run header .dbb-ai-name')].map((name) => name.textContent)"#)
+        .await;
+    assert_eq!(runs, ["concierge", "helper", "Embeddings"]);
+    let facts: Vec<String> = fixture.eval(r#"[...document.querySelectorAll('.dbb-ai-run')[1].querySelectorAll(':scope > dl div')].map((fact) => fact.textContent)"#).await;
+    assert_eq!(facts, ["Input40", "Output5", "Called by toollook_up"]);
+    let calls: Vec<String> = fixture.eval(r#"[...document.querySelectorAll('.dbb-ai-run')[0].querySelectorAll('tbody tr')].map((row) => [...row.cells].slice(1, 5).map((cell) => cell.textContent).join('/'))"#).await;
+    assert_eq!(calls, ["400/50//", "///", "///", "600/250/128/40", "///"]);
+    let finish: String = fixture
+        .eval("[...document.querySelectorAll('.dbb-ai-run')[0].querySelectorAll(':scope > dl div')].at(-1).textContent")
+        .await;
+    assert_eq!(finish, "Finishstop");
 }

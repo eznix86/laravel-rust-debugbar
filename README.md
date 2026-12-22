@@ -1,6 +1,6 @@
 # Debugbar for Laravel Rust
 
-![The Timeline tab, with cache, HTTP and view bars nested under the request](docs/timeline.png)
+![The Timeline tab, with an AI agent run, its model calls and its tools nested under the request](docs/timeline.png)
 
 A debug bar for Laravel for Rust. It shows what each request, command and job did, right in your browser.
 
@@ -24,6 +24,8 @@ laravel-rust-debugbar = { version = "0.4", default-features = false, features = 
 ```
 
 The optional `sqlite-storage` and `redis-storage` features add the SQLite and Redis storages.
+
+The optional `ai` feature shows agent runs, model calls and tool calls, with their tokens. Prompts, answers and tool arguments are never stored.
 
 Register the provider in `src/app.rs`:
 
