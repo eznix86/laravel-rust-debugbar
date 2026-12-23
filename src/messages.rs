@@ -229,6 +229,7 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
                     fields: fields.rest,
                     at_ms,
                     trace,
+                    value: None,
                 }),
                 None => collected.messages.push(Message {
                     level: event.metadata().level().to_string(),

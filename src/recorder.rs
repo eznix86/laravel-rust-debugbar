@@ -32,6 +32,8 @@ pub struct Collected {
     pub pending_measures: Vec<PendingMeasure>,
     pub queries_excluded: usize,
     pub hard_limited: bool,
+    pub handler_start_ms: Option<f64>,
+    pub handler_end_ms: Option<f64>,
     pub session: Option<serde_json::Value>,
     pub user: Option<serde_json::Value>,
 }

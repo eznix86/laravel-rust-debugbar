@@ -140,7 +140,8 @@ Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debu
 | Measure parameters | done | S | `measure_with(label, params, future)` |
 | Grouped measures (Nx, total, percent) | done | UI | |
 | Views, mail, cache, HTTP client on timeline | done | UI | entries with a duration |
-| Timeline as a trace view | done | UI | fixed name column, zoom to 8x, duration by its bar, slowest badge, collapsible tree, an icon per kind |
+| Timeline as a trace view | done | UI | name column beside the bars at every width, drag to resize (160px to half the bar, remembered), bars scroll sideways, zoom to 8x, round time marks, duration by its bar or at the edge when off-screen, self time, slowest badge, collapsible tree, an icon per kind, click to select a row |
+| Request phases on the timeline | done | S, UI | Middleware before and after, and Handler with the middleware inside it; the handler phase also holds middleware the app adds after the package's, such as `web.append`; records from older versions have none |
 | Mail, notification, broadcast and cache with their driver on the timeline | done | UI | SMS and the log broadcast driver only; no duration shows as a dot |
 
 ## AI
@@ -170,7 +171,7 @@ Needs the `ai` cargo feature.
 | Feature | Status | Side | Note |
 | --- | --- | --- | --- |
 | Rendered views with time | done | S | `laravel::view` |
-| View data and parameter count | blocked | | not in the log line |
+| View data and parameter count | done | S | the page view only, masked, up to 64 KiB. Markup passed with `with_html` and sub views have none |
 | Group repeated views | done | UI | |
 | Exclude view paths | done | S | `DEBUGBAR_VIEW_EXCLUDE` |
 | Source file link | done | S | `file` field on view activity |

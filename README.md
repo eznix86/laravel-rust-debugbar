@@ -120,6 +120,14 @@ To add middleware to the bar's endpoints, such as an authentication check, call 
 laravel_rust_debugbar::use_route_middleware(RequireAdmin);
 ```
 
+## View data
+
+The page view in the Views tab shows the data the handler passed, with the number of parameters. Sensitive names are masked at every depth. Data above 64 KiB is not stored. Markup passed with `with_html` is not part of the data. A view rendered to a string inside the handler has no data.
+
+## Timeline
+
+The Timeline tab keeps its names in a column on the left and its bars on the right at every size. Drag the column edge to resize it, and double click the edge to reset it. A request shows Middleware before, the Handler and Middleware after. The Handler row lists the route middleware that runs inside it. Middleware the app adds to the `web` or `api` group after the package runs inside the Handler row.
+
 ## Commands and jobs
 
 The bar also records console commands and queued jobs, with their queries, log lines and timeline. They show in the request list next to the HTTP requests. Long-running commands such as `serve` and `queue:work` are not recorded, but each job the worker runs is.

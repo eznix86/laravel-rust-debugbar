@@ -128,6 +128,7 @@ pub fn add_error<E: std::error::Error + ?Sized>(error: &E) {
             duration_ms: None,
             code: snippet(&location),
             trace: Vec::new(),
+            value: None,
         });
     });
 }

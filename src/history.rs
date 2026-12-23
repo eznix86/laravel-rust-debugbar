@@ -90,6 +90,8 @@ pub struct Activity {
     pub code: Option<CodeSnippet>,
     #[serde(default)]
     pub trace: Vec<crate::trace::Frame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +160,56 @@ pub struct Measure {
     pub params: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Phase {
+    pub kind: PhaseKind,
+    pub detail: String,
+    pub start_ms: f64,
+    pub duration_ms: f64,
+    #[serde(default)]
+    pub includes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhaseKind {
+    Middleware,
+    Handler,
+}
+
+impl Phase {
+    pub fn around_handler(
+        handler: Option<&str>,
+        middleware: &[String],
+        marker: &str,
+        marks: Option<(f64, f64)>,
+        total_ms: f64,
+    ) -> Vec<Self> {
+        let phase = |kind, detail: &str, start_ms: f64, end_ms: f64, includes: &[String]| Self {
+            kind,
+            detail: detail.to_owned(),
+            start_ms,
+            duration_ms: (end_ms - start_ms).max(0.0),
+            includes: includes.to_vec(),
+        };
+        let marked = middleware.iter().position(|name| name == marker);
+        let Some((started, ended)) = marks else {
+            return match (handler, marked) {
+                (Some(handler), None) => vec![phase(PhaseKind::Handler, handler, 0.0, total_ms, middleware)],
+                _ => vec![phase(PhaseKind::Middleware, "before", 0.0, total_ms, &[])],
+            };
+        };
+        let ended = ended.min(total_ms).max(started);
+        let inside = marked.map_or(middleware, |position| &middleware[position + 1..]);
+
+        vec![
+            phase(PhaseKind::Middleware, "before", 0.0, started, &[]),
+            phase(PhaseKind::Handler, handler.unwrap_or_default(), started, ended, inside),
+            phase(PhaseKind::Middleware, "after", ended, total_ms, &[]),
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordKind {
@@ -214,6 +266,8 @@ pub struct RequestRecord {
     pub custom: Vec<CustomTab>,
     #[serde(default)]
     pub ai: Vec<AiSpan>,
+    #[serde(default)]
+    pub phases: Vec<Phase>,
 }
 
 impl RequestRecord {
@@ -251,6 +305,7 @@ impl RequestRecord {
             measures: Vec::new(),
             custom: Vec::new(),
             ai: Vec::new(),
+            phases: Vec::new(),
         }
     }
 
@@ -354,6 +409,7 @@ impl History {
         }
         if off("timeline") {
             record.measures.clear();
+            record.phases.clear();
         }
         if off("headers") {
             record.request_headers.clear();
@@ -383,6 +439,12 @@ impl History {
             record.handler = None;
             record.handler_location = None;
             record.middleware.clear();
+            for phase in &mut record.phases {
+                if phase.kind == PhaseKind::Handler {
+                    phase.detail.clear();
+                    phase.includes.clear();
+                }
+            }
         }
         if off("inertia") {
             record.inertia_component = None;

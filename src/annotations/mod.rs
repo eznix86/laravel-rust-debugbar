@@ -284,6 +284,7 @@ mod tests {
                 duration_ms: None,
                 code: None,
                 trace: Vec::new(),
+                value: None,
             })
             .collect();
         let mut linked = annotation(1, AnnotationStatus::Pending);

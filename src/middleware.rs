@@ -1,14 +1,18 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::{Body, HttpBody, to_bytes};
 use axum::http::HeaderMap;
 use laravel::http::{HeaderValue, Middleware, Next, Request, Response, header};
 use laravel::session::Session;
+use laravel_http::view::RenderedView;
 use serde_json::{Map, Value, json};
 
 use crate::config::DebugbarConfig;
-use crate::history::{History, RecordKind, RequestRecord, now_ms, store_soon, warn_unstored, wildcard};
+use crate::history::{
+    ActivityKind, History, Phase, RecordKind, RequestRecord, now_ms, store_soon, warn_unstored, wildcard,
+};
 use crate::memory::{self, Measured, Usage};
 use crate::recorder::{Recorder, in_request, milliseconds};
 use crate::routing::MatchedRoute;
@@ -105,6 +109,41 @@ impl CollectRequests {
         let request = Request::from_http(axum::http::Request::from_parts(parts, Body::from(bytes)));
 
         Ok((request, value.map(|value| self.mask(value))))
+    }
+
+    fn attach_view_data(&self, activity: &mut [crate::history::Activity], rendered: &RenderedView) {
+        let Some((value, params)) = self.view_data(&rendered.data) else {
+            return;
+        };
+        let page = activity.iter_mut().rev().find(|entry| {
+            entry.kind == ActivityKind::Views
+                && entry
+                    .fields
+                    .iter()
+                    .any(|(name, view)| name == "view" && *view == rendered.name)
+        });
+        if let Some(entry) = page {
+            entry.fields.push(("params".to_owned(), params.to_string()));
+            entry.value = Some(value);
+        }
+    }
+
+    fn view_data(&self, data: &laravel_http::view::ViewData) -> Option<(Value, usize)> {
+        if data.is_empty() {
+            return None;
+        }
+        let value = serde_json::to_value(data).ok()?;
+        if serde_json::to_vec(&value).ok()?.len() > BODY_LIMIT {
+            return None;
+        }
+        let value = self.mask(value);
+        let params = match &value {
+            Value::Object(map) => map.len(),
+            Value::Array(items) => items.len(),
+            _ => 1,
+        };
+
+        Some((value, params))
     }
 
     fn mask(&self, value: Value) -> Value {
@@ -213,10 +252,11 @@ impl Middleware for CollectRequests {
         if !recorder.is_active() {
             return Ok(response);
         }
-        let route = MatchedRoute::current();
+        let mut route = MatchedRoute::current();
 
         let (mut parts, body) = response.into_http().into_parts();
         let kind = Kind::of(&parts.headers);
+        let rendered = parts.extensions.get::<RenderedView>().cloned();
         let id = self.history.next_id();
         let response_headers = self.headers(&parts.headers);
         parts.headers.insert("x-debugbar-id", HeaderValue::from(id));
@@ -257,7 +297,19 @@ impl Middleware for CollectRequests {
             set_cookie(&mut parts.headers, &format!("{STACK_COOKIE}=; Path=/; Max-Age=0"));
         }
 
-        let collected = recorder.take();
+        let mut collected = recorder.take();
+        if let Some(rendered) = rendered {
+            self.attach_view_data(&mut collected.activity, &rendered);
+        }
+        let marker = std::any::type_name::<MarkHandler>();
+        let phases = Phase::around_handler(
+            route.handler.as_deref(),
+            &route.middleware,
+            marker,
+            collected.handler_start_ms.zip(collected.handler_end_ms),
+            duration_ms,
+        );
+        route.middleware.retain(|name| name != marker);
         if self.settings.server_timing {
             let database: f64 = collected
                 .queries
@@ -297,6 +349,7 @@ impl Middleware for CollectRequests {
             environment: Some(self.environment()),
             memory_peak_bytes: peak_memory(),
             memory_request_peak_bytes: usage.map(|usage| usage.peak()),
+            phases,
             ..RequestRecord::new(id, RecordKind::Request, method, uri)
         };
         let body = if streamed {
@@ -318,6 +371,22 @@ impl Middleware for CollectRequests {
         };
 
         Ok(Response::from_http(axum::http::Response::from_parts(parts, body)))
+    }
+}
+
+pub struct MarkHandler;
+
+impl Middleware for MarkHandler {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let Some(recorder) = in_request() else {
+            return Ok(next.run(request).await);
+        };
+
+        recorder.collect(|recorder, collected| collected.handler_start_ms = Some(recorder.since_start(Instant::now())));
+        let response = next.run(request).await;
+        recorder.collect(|recorder, collected| collected.handler_end_ms = Some(recorder.since_start(Instant::now())));
+
+        Ok(response)
     }
 }
 
