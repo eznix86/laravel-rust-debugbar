@@ -45,7 +45,7 @@ pub use history::{
 };
 pub use memory::CountingAllocator;
 pub use messages::MessagesLayer;
-pub use middleware::{CollectRequests, CollectSession};
+pub use middleware::{CollectRequests, CollectSession, MarkHandler};
 pub use recorder::{measure, measure_with};
 pub use routes::{
     clockwork, config_values, destroy, explain, forget_cache, index, logs, result, show, use_route_middleware,
@@ -128,7 +128,10 @@ impl ServiceProvider for DebugbarServiceProvider {
             active,
         ));
         app.middleware().web(|web| {
-            web.append(CollectSession::new(settings.clone()));
+            web.append(CollectSession::new(settings.clone())).append(MarkHandler);
+        });
+        app.middleware().api(|api| {
+            api.append(MarkHandler);
         });
 
         let layer = MessagesLayer::new(history).excluding_views(&settings.view_exclude);
