@@ -359,24 +359,29 @@ async fn editor_paths_can_be_mapped_from_a_remote_root() {
     response.assert_see(r#""root":"/Users/me/code""#);
 }
 
-#[laravel::test(app = create)]
-async fn a_form_body_is_recorded_with_secrets_masked(app: Application) {
+#[laravel::test]
+async fn a_form_body_is_recorded_with_secrets_masked_when_secrets_are_hidden() {
+    let app = configure_with([("DEBUGBAR_HIDE_SECRETS", "true")]).create();
     let response = app
         .post("/form")
-        .form([("email", "taylor@laravel.com"), ("password", "hunter2")])
+        .form([
+            ("email", "taylor@laravel.com"),
+            ("password", "hunter2"),
+            ("authorization", "abc"),
+        ])
         .await;
 
     let record = record_from(&app, &response).await;
 
     assert_eq!(
         record["request_body"],
-        json!({ "email": "taylor@laravel.com", "password": "••••••" })
+        json!({ "email": "taylor@laravel.com", "password": "••••••", "authorization": "••••••" })
     );
 }
 
 #[laravel::test]
-async fn the_session_is_recorded_when_turned_on_with_tokens_masked() {
-    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
+async fn the_session_is_recorded_when_turned_on_with_tokens_masked_when_secrets_are_hidden() {
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true"), ("DEBUGBAR_HIDE_SECRETS", "true")]).create();
 
     let record = record_of(&app, "/session").await;
 
@@ -385,8 +390,8 @@ async fn the_session_is_recorded_when_turned_on_with_tokens_masked() {
 }
 
 #[laravel::test]
-async fn session_values_named_like_secrets_are_masked_at_every_depth() {
-    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
+async fn session_values_named_like_secrets_are_masked_at_every_depth_when_secrets_are_hidden() {
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true"), ("DEBUGBAR_HIDE_SECRETS", "true")]).create();
 
     let record = record_of(&app, "/session").await;
 
@@ -407,6 +412,92 @@ async fn session_values_masked_by_the_settings_are_hidden() {
     assert_eq!(record["session"]["cart"], "••••••");
 }
 
+#[laravel::test(app = create)]
+async fn a_form_body_is_recorded_in_full_by_default(app: Application) {
+    let response = app
+        .post("/form")
+        .form([("email", "taylor@laravel.com"), ("password", "hunter2")])
+        .await;
+
+    let record = record_from(&app, &response).await;
+
+    assert_eq!(
+        record["request_body"],
+        json!({ "email": "taylor@laravel.com", "password": "hunter2" })
+    );
+}
+
+#[laravel::test]
+async fn the_session_is_recorded_in_full_by_default() {
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
+
+    let record = record_of(&app, "/session").await;
+
+    assert_eq!(record["session"]["password"], "hunter2");
+    assert_eq!(record["session"]["api_token"], "secret");
+    assert_eq!(record["session"]["profile"]["api_key"], "k-123");
+}
+
+#[laravel::test]
+async fn a_form_body_masks_the_names_in_the_masked_setting_when_secrets_are_shown() {
+    let app = configure_with([("DEBUGBAR_MASKED", "email")]).create();
+    let response = app
+        .post("/form")
+        .form([("email", "taylor@laravel.com"), ("password", "hunter2")])
+        .await;
+
+    let record = record_from(&app, &response).await;
+
+    assert_eq!(
+        record["request_body"],
+        json!({ "email": "••••••", "password": "hunter2" })
+    );
+}
+
+#[laravel::test(app = create)]
+async fn session_and_xsrf_cookies_are_shown_by_default(app: Application) {
+    let response = app
+        .get("/page")
+        .header("cookie", "theme=dark; laravel_session=abc; xsrf-token=def")
+        .await;
+
+    let record = record_from(&app, &response).await;
+
+    let cookies = record["cookies"].as_array().unwrap();
+    assert!(cookies.contains(&json!(["laravel_session", "abc"])));
+    assert!(cookies.contains(&json!(["xsrf-token", "def"])));
+}
+
+#[laravel::test]
+async fn a_cookie_in_the_masked_setting_is_masked_when_secrets_are_shown() {
+    let app = configure_with([("DEBUGBAR_MASKED", "theme")]).create();
+    let response = app
+        .get("/page")
+        .header("cookie", "theme=dark; laravel_session=abc")
+        .await;
+
+    let record = record_from(&app, &response).await;
+
+    let cookies = record["cookies"].as_array().unwrap();
+    assert!(cookies.contains(&json!(["theme", "••••••"])));
+    assert!(cookies.contains(&json!(["laravel_session", "abc"])));
+}
+
+#[laravel::test]
+async fn the_config_secrets_stay_masked_when_secrets_are_shown() {
+    let app = configure_with([("DEBUGBAR_COLLECT_CONFIG", "true"), ("DEBUGBAR_HIDE_SECRETS", "false")]).create();
+
+    let config = app.get("/_debugbar/config").await.assert_ok().json();
+
+    let lines = strings(&config, "lines");
+    let keys: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.trim_start().starts_with("key:"))
+        .collect();
+    assert!(!keys.is_empty());
+    assert!(keys.iter().all(|line| line.contains("••••••")));
+}
+
 #[laravel::test]
 async fn the_session_is_left_out_when_turned_off() {
     let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "false")]).create();
@@ -416,8 +507,9 @@ async fn the_session_is_left_out_when_turned_off() {
     assert_eq!(record["session"], Value::Null);
 }
 
-#[laravel::test(app = create)]
-async fn cookies_environment_and_memory_are_recorded(app: Application) {
+#[laravel::test]
+async fn cookies_environment_and_memory_are_recorded() {
+    let app = configure_with([("DEBUGBAR_HIDE_SECRETS", "true")]).create();
     let response = app
         .get("/page")
         .header("cookie", "theme=dark; laravel_session=abc")

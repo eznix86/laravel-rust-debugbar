@@ -171,7 +171,7 @@ Needs the `ai` cargo feature.
 | Feature | Status | Side | Note |
 | --- | --- | --- | --- |
 | Rendered views with time | done | S | `laravel::view` |
-| View data and parameter count | done | S | the page view only, masked, up to 64 KiB. Markup passed with `with_html` and sub views have none |
+| View data and parameter count | done | S | the page view only, up to 64 KiB, secrets hidden with `DEBUGBAR_HIDE_SECRETS`. Markup passed with `with_html` and sub views have none |
 | Group repeated views | done | UI | |
 | Exclude view paths | done | S | `DEBUGBAR_VIEW_EXCLUDE` |
 | Source file link | done | S | `file` field on view activity |
@@ -191,11 +191,12 @@ Needs the `ai` cargo feature.
 | Feature | Status | Side | Note |
 | --- | --- | --- | --- |
 | Method, URL, headers | done | S | |
-| Cookies table | done | S | names and values, session and XSRF masked |
-| Request body and form input | done | S | `DEBUGBAR_COLLECT_BODY`, JSON and form bodies up to 64 KB, secrets masked |
+| Cookies table | done | S | names and values, session and XSRF hidden with `DEBUGBAR_HIDE_SECRETS` |
+| Request body and form input | done | S | `DEBUGBAR_COLLECT_BODY`, JSON and form bodies up to 64 KB, secrets hidden with `DEBUGBAR_HIDE_SECRETS` |
 | Response headers | done | S | the outer middleware sees every header |
-| Session data | done | S | `DEBUGBAR_COLLECT_SESSION`, tokens masked |
-| Masked keys | done | S | `DEBUGBAR_MASKED` |
+| Session data | done | S | `DEBUGBAR_COLLECT_SESSION`, tokens hidden with `DEBUGBAR_HIDE_SECRETS` |
+| Masked keys | done | S | `DEBUGBAR_MASKED`, always applied |
+| Hide secrets | done | S | `DEBUGBAR_HIDE_SECRETS`, off by default, hides the built-in secret names |
 | Console commands | done | S | needs storage |
 | Queued jobs being processed | done | S | needs storage |
 

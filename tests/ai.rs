@@ -3,7 +3,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Value, configure, record_of};
+use common::{Value, configure_with, record_of};
 use futures_util::{StreamExt as _, stream};
 use laravel::ai::events::{EmbeddingsGenerated, TranscriptionGenerated};
 use laravel::ai::{
@@ -372,7 +372,11 @@ async fn transcribed_with_length() -> laravel::Result<&'static str> {
 }
 
 fn app() -> Application {
-    configure()
+    app_with([])
+}
+
+fn app_with<const N: usize>(envs: [(&str, &str); N]) -> Application {
+    configure_with(envs)
         .with_providers(|providers| {
             providers.add(ScriptedAi);
         })
@@ -993,9 +997,10 @@ async fn a_streamed_run_records_the_answer_and_the_tool_result(app: Application)
     );
 }
 
-#[laravel::test(app = app)]
-async fn a_masked_key_is_masked_at_any_depth_of_the_tool_arguments(app: Application) {
+#[laravel::test]
+async fn a_secret_name_is_masked_at_any_depth_of_the_tool_arguments_when_secrets_are_hidden() {
     let _logging = logging();
+    let app = app_with([("DEBUGBAR_HIDE_SECRETS", "true")]);
 
     let spans = spans(&record_of(&app, "/recorded-careful").await);
 
@@ -1004,9 +1009,10 @@ async fn a_masked_key_is_masked_at_any_depth_of_the_tool_arguments(app: Applicat
     assert_eq!(call["subject"], ARGUMENT);
 }
 
-#[laravel::test(app = app)]
-async fn a_masked_key_never_reaches_the_record_in_any_place(app: Application) {
+#[laravel::test]
+async fn a_hidden_secret_never_reaches_the_record_in_any_place() {
     let _logging = logging();
+    let app = app_with([("DEBUGBAR_HIDE_SECRETS", "true")]);
 
     let record = record_of(&app, "/recorded-careful").await;
 
@@ -1025,15 +1031,63 @@ async fn an_api_key_in_the_prompt_is_masked(app: Application) {
     );
 }
 
-#[laravel::test(app = app)]
-async fn a_key_in_a_text_that_is_json_is_masked(app: Application) {
+#[laravel::test]
+async fn a_secret_name_in_a_text_that_is_json_is_masked_when_secrets_are_hidden() {
     let _logging = logging();
+    let app = app_with([("DEBUGBAR_HIDE_SECRETS", "true")]);
 
     let spans = spans(&record_of(&app, "/recorded-written").await);
 
     assert_eq!(
         entry(&models(&spans)[0]["content"]["input"], "User"),
         &json!({"order": 7, "token": "••••••"})
+    );
+}
+
+#[laravel::test(app = app)]
+async fn tool_arguments_and_messages_are_shown_in_full_by_default(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-careful").await);
+
+    let call = entry(&models(&spans)[0]["content"]["output"], "Tool call: look_up");
+    assert_eq!(call["options"]["filters"][0]["token"], NESTED_TOKEN);
+}
+
+#[laravel::test(app = app)]
+async fn a_secret_name_in_a_text_that_is_json_is_shown_by_default(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-written").await);
+
+    assert_eq!(
+        entry(&models(&spans)[0]["content"]["input"], "User"),
+        &json!({"order": 7, "token": "abc"})
+    );
+}
+
+#[laravel::test]
+async fn a_name_in_the_masked_setting_is_masked_in_the_tool_arguments_when_secrets_are_shown() {
+    let _logging = logging();
+    let app = app_with([("DEBUGBAR_MASKED", "subject")]);
+
+    let spans = spans(&record_of(&app, "/recorded-careful").await);
+
+    let call = entry(&models(&spans)[0]["content"]["output"], "Tool call: look_up");
+    assert_eq!(call["subject"], "••••••");
+    assert_eq!(call["options"]["filters"][0]["token"], NESTED_TOKEN);
+}
+
+#[laravel::test]
+async fn an_api_key_in_the_prompt_is_masked_when_secrets_are_hidden_too() {
+    let _logging = logging();
+    let app = app_with([("DEBUGBAR_HIDE_SECRETS", "true")]);
+
+    let spans = spans(&record_of(&app, "/recorded-key").await);
+
+    assert_eq!(
+        entry(&models(&spans)[0]["content"]["input"], "User"),
+        "my key is •••••• and ••••••"
     );
 }
 

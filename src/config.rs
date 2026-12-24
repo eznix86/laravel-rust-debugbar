@@ -9,6 +9,16 @@ pub const ALWAYS_MASKED: [&str; 6] = [
     "x-csrf-token",
 ];
 
+const MASKED_FIELDS: [&str; 6] = [
+    "password",
+    "password_confirmation",
+    "token",
+    "_token",
+    "secret",
+    "api_key",
+];
+const SESSION_SECRETS: [&str; 5] = ["password", "token", "secret", "api_key", "credentials"];
+
 #[derive(Debug, Clone, Section)]
 pub struct DebugbarConfig {
     #[env("DEBUGBAR_ENABLED")]
@@ -31,6 +41,8 @@ pub struct DebugbarConfig {
     pub explain: bool,
     #[env("DEBUGBAR_MASKED", separator = ",")]
     pub masked: Vec<String>,
+    #[env("DEBUGBAR_HIDE_SECRETS", default = false)]
+    pub hide_secrets: bool,
     #[env("DEBUGBAR_STORAGE", default = "file")]
     pub storage: String,
     #[env("DEBUGBAR_REDIS_CONNECTION", default = "default")]
@@ -121,11 +133,32 @@ impl DebugbarConfig {
     }
 
     pub fn is_masked(&self, name: &str) -> bool {
-        ALWAYS_MASKED.iter().any(|masked| masked.eq_ignore_ascii_case(name))
-            || self
-                .masked
-                .iter()
-                .any(|masked| masked.trim().eq_ignore_ascii_case(name))
+        self.is_configured(name) || self.hides_listed(&ALWAYS_MASKED, name)
+    }
+
+    pub fn is_masked_field(&self, name: &str) -> bool {
+        self.is_masked(name) || self.hides_listed(&MASKED_FIELDS, name)
+    }
+
+    pub fn is_masked_session_key(&self, name: &str) -> bool {
+        let lower = name.to_lowercase();
+
+        self.is_masked(name) || (self.hide_secrets && SESSION_SECRETS.iter().any(|secret| lower.contains(secret)))
+    }
+
+    pub fn is_masked_cookie(&self, name: &str) -> bool {
+        self.is_masked(name)
+            || (self.hide_secrets && (name.ends_with("_session") || name.eq_ignore_ascii_case("xsrf-token")))
+    }
+
+    fn is_configured(&self, name: &str) -> bool {
+        self.masked
+            .iter()
+            .any(|masked| masked.trim().eq_ignore_ascii_case(name))
+    }
+
+    fn hides_listed(&self, names: &[&str], name: &str) -> bool {
+        self.hide_secrets && names.iter().any(|listed| listed.eq_ignore_ascii_case(name))
     }
 }
 

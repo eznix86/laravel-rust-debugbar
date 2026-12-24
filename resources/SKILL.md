@@ -41,7 +41,7 @@ laravel debugbar:annotations --all
 
 | Command | What it does |
 | --- | --- |
-| `debugbar:find` | Lists the records, newest first. Filter with `--uri "/users/*"`, `--method POST`, `--kind request`, `--kind command` or `--kind job`, `--ip`. `--issues` keeps the records with an exception or a failed status. `--limit` sets how many. |
+| `debugbar:find` | Lists the records, newest first. Filter with `--uri "/users/*"`, `--method POST`, `--kind request`, `--kind command` or `--kind job`, `--ip`. `--issues` keeps the records with an exception, a failed status or duplicate queries. `--limit` sets how many. |
 | `debugbar:get <id>` | Shows one record: route, status, duration, queries, messages, exceptions. `latest` is the newest record. `--json` gives the whole record, with logs, timeline and view data. |
 | `debugbar:queries <id>` | Lists the SQL of a record with its time, and flags slow and duplicate queries. `--explain` runs `EXPLAIN` on each `SELECT`. |
 | `debugbar:clear` | Deletes every record. Run it only when the developer asks. |
