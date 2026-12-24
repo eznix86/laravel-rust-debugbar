@@ -182,6 +182,42 @@ async fn the_session_is_recorded_when_turned_on_with_tokens_masked() {
 }
 
 #[laravel::test]
+async fn session_values_named_like_secrets_are_masked_at_every_depth() {
+    let app = configure().with_envs([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
+
+    let record = record_of(&app, "/session").await;
+
+    assert_eq!(record["session"]["api_token"], "••••••");
+    assert_eq!(record["session"]["password"], "••••••");
+    assert_eq!(record["session"]["password_hash_web"], "••••••");
+    assert_eq!(record["session"]["profile"]["api_key"], "••••••");
+    assert_eq!(record["session"]["profile"]["name"], "Ada");
+    assert_eq!(record["session"]["_previous"]["url"], "http://localhost/cart");
+}
+
+#[laravel::test]
+async fn session_values_masked_by_the_settings_are_hidden() {
+    let app = configure()
+        .with_envs([("DEBUGBAR_COLLECT_SESSION", "true"), ("DEBUGBAR_MASKED", "cart")])
+        .create();
+
+    let record = record_of(&app, "/session").await;
+
+    assert_eq!(record["session"]["cart"], "••••••");
+}
+
+#[laravel::test]
+async fn the_route_is_left_out_when_its_collector_is_disabled() {
+    let app = configure()
+        .with_envs([("DEBUGBAR_DISABLED_COLLECTORS", "route")])
+        .create();
+
+    let record = record_of(&app, "/page").await;
+
+    assert_eq!(record["route"], Value::Null);
+}
+
+#[laravel::test]
 async fn the_session_is_left_out_when_turned_off() {
     let app = configure().with_envs([("DEBUGBAR_COLLECT_SESSION", "false")]).create();
 

@@ -401,6 +401,29 @@ impl CollectSession {
     }
 }
 
+const SESSION_SECRETS: [&str; 5] = ["password", "token", "secret", "api_key", "credentials"];
+
+fn mask_session(value: Value, settings: &DebugbarConfig) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| {
+                    let lower = key.to_lowercase();
+                    let secret = SESSION_SECRETS.iter().any(|name| lower.contains(name)) || settings.is_masked(&key);
+                    let value = if secret {
+                        Value::String(MASK.to_owned())
+                    } else {
+                        mask_session(value, settings)
+                    };
+                    (key, value)
+                })
+                .collect::<Map<String, Value>>(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(|item| mask_session(item, settings)).collect()),
+        other => other,
+    }
+}
+
 impl Middleware for CollectSession {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let Some(recorder) = in_request() else {
@@ -424,18 +447,8 @@ impl Middleware for CollectSession {
 
         let response = next.run(request).await;
 
-        let session = session.map(|session| {
-            Value::Object(
-                session
-                    .all()
-                    .into_iter()
-                    .map(|(key, value)| {
-                        let masked = key.starts_with('_') && key.contains("token") || self.settings.is_masked(&key);
-                        (key, if masked { Value::String(MASK.to_owned()) } else { value })
-                    })
-                    .collect::<Map<String, Value>>(),
-            )
-        });
+        let session =
+            session.map(|session| mask_session(Value::Object(session.all().into_iter().collect()), &self.settings));
         recorder.collect(|_, collected| {
             collected.session = session;
             collected.user = user;
