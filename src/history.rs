@@ -321,6 +321,7 @@ impl RequestRecord {
             ip: self.ip.clone(),
             queries: self.queries.len(),
             messages: self.messages.len(),
+            duplicates: self.queries.iter().filter(|query| query.duplicate).count(),
             exceptions: self
                 .activity
                 .iter()
@@ -342,6 +343,8 @@ pub struct RequestSummary {
     pub ip: Option<String>,
     pub queries: usize,
     pub messages: usize,
+    #[serde(default)]
+    pub duplicates: usize,
     pub exceptions: usize,
 }
 
@@ -635,7 +638,7 @@ pub fn wildcard(pattern: &str, value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{History, RecordKind, RequestRecord, wildcard};
+    use super::{History, RecordKind, RequestRecord, RequestSummary, wildcard};
     use crate::recorder::Collected;
     use crate::storage::{MemoryStorage, Storage};
 
@@ -676,5 +679,14 @@ mod tests {
         assert!(wildcard("/pings", "/pings"));
         assert!(!wildcard("/pings", "/pings/1"));
         assert!(!wildcard("/users/*/posts", "/users/42/comments"));
+    }
+
+    #[test]
+    fn a_stored_summary_without_duplicates_still_loads() {
+        let stored = r#"{"id":1,"kind":"request","time_ms":5,"method":"GET","uri":"/","status":200,"duration_ms":1.5,"ip":null,"queries":2,"messages":0,"exceptions":0}"#;
+
+        let summary: RequestSummary = serde_json::from_str(stored).unwrap();
+
+        assert_eq!(summary.duplicates, 0);
     }
 }

@@ -222,6 +222,13 @@ impl FileStorage {
         Ok(changed)
     }
 
+    fn lock_index(&self) -> io::Result<fs::File> {
+        fs::create_dir_all(&self.directory)?;
+        let other_processes = fs::File::create(self.directory.join(INDEX_LOCK_FILE))?;
+        other_processes.lock()?;
+        Ok(other_processes)
+    }
+
     fn oldest_first(&self) -> io::Result<Vec<RequestSummary>> {
         let file = match fs::File::open(self.index()) {
             Ok(file) => file,
@@ -241,7 +248,7 @@ impl FileStorage {
 impl Storage for FileStorage {
     async fn save(&self, record: &RequestRecord) -> io::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        fs::create_dir_all(&self.directory)?;
+        let _other_processes = self.lock_index()?;
         fs::write(self.record(record.id), serde_json::to_vec(record)?)?;
 
         let mut line = serde_json::to_vec(&record.summary())?;
@@ -269,14 +276,10 @@ impl Storage for FileStorage {
 
     async fn clear(&self) -> io::Result<()> {
         let _writing = lock(&self.writing);
-        let entries = match fs::read_dir(&self.directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
+        let _other_processes = self.lock_index()?;
+        for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
-            if entry.file_name().to_string_lossy().starts_with("annotations.") {
+            if entry.file_name().to_string_lossy().starts_with("annotations.") || entry.file_name() == INDEX_LOCK_FILE {
                 continue;
             }
             match entry.file_type()?.is_dir() {
@@ -289,6 +292,7 @@ impl Storage for FileStorage {
 
     async fn prune(&self, keep: usize, oldest: u64) -> io::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _other_processes = self.lock_index()?;
         let summaries = self.oldest_first()?;
         let expired = summaries.iter().take_while(|summary| summary.id < oldest).count();
         if expired == 0 && summaries.len() <= keep + keep / 5 {
@@ -316,6 +320,7 @@ impl Storage for FileStorage {
 }
 
 const ANNOTATIONS_FILE: &str = "annotations.json";
+const INDEX_LOCK_FILE: &str = "index.lock";
 
 #[async_trait::async_trait]
 impl AnnotationStore for FileStorage {
@@ -939,6 +944,39 @@ mod tests {
         assert_eq!(store.annotations().await.unwrap().len(), 1);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn records_saved_while_another_storage_prunes_stay_in_the_list() {
+        let directory = directory();
+        let saving = FileStorage::new(&directory);
+        let pruning = FileStorage::new(&directory);
+
+        let saved = tokio::spawn(async move {
+            for id in 1..=300 {
+                saving.save(&record(id)).await.unwrap();
+            }
+            saving
+        });
+        let pruned = tokio::spawn(async move {
+            for _ in 0..300 {
+                pruning.prune(50, 0).await.unwrap();
+            }
+            pruning
+        });
+        let storage = saved.await.unwrap();
+        pruned.await.unwrap();
+
+        let ids: Vec<u64> = storage
+            .summaries()
+            .await
+            .unwrap()
+            .iter()
+            .map(|summary| summary.id)
+            .collect();
+        let _ = std::fs::remove_dir_all(directory);
+        assert_eq!(ids[0], 300);
+        assert!(ids.windows(2).all(|pair| pair[0] == pair[1] + 1));
+    }
+
     #[tokio::test]
     async fn memory_and_file_storage_keep_annotations_through_pruning_and_clearing() {
         let directory = directory();
@@ -951,7 +989,7 @@ mod tests {
             .map(|entry| entry.file_name())
             .collect();
         leftovers.sort();
-        assert_eq!(leftovers, ["annotations.json", "annotations.lock"]);
+        assert_eq!(leftovers, ["annotations.json", "annotations.lock", "index.lock"]);
         let _ = std::fs::remove_dir_all(directory);
     }
 

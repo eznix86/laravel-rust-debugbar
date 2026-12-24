@@ -59,16 +59,6 @@ fn record(query: &QueryInfo, settings: &Settings) {
         }
 
         let detailed = recorded < settings.soft_limit;
-        if recorded == settings.soft_limit {
-            collected.messages.push(limit_message(
-                recorder.since_start(finished),
-                format!(
-                    "The query soft limit of {} was reached. Later queries have no bindings or backtrace.",
-                    settings.soft_limit
-                ),
-            ));
-        }
-
         let backtrace = if settings.backtrace && detailed {
             app_frames(
                 &Backtrace::force_capture().to_string(),
@@ -87,6 +77,16 @@ fn record(query: &QueryInfo, settings: &Settings) {
         }) {
             collected.queries_excluded += 1;
             return;
+        }
+
+        if recorded == settings.soft_limit {
+            collected.messages.push(limit_message(
+                recorder.since_start(finished),
+                format!(
+                    "The query soft limit of {} was reached. Later queries have no bindings or backtrace.",
+                    settings.soft_limit
+                ),
+            ));
         }
 
         let bindings: Vec<String> = if detailed {

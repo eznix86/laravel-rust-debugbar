@@ -47,7 +47,9 @@ impl Find {
             .summaries(&filter)
             .await?
             .into_iter()
-            .filter(|summary| !self.issues || summary.exceptions > 0 || failed(summary.kind, summary.status))
+            .filter(|summary| {
+                !self.issues || summary.exceptions > 0 || summary.duplicates > 0 || failed(summary.kind, summary.status)
+            })
             .take(self.limit)
             .collect();
 

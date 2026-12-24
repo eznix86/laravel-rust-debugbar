@@ -311,6 +311,18 @@ async fn the_cli_lists_shows_and_clears_stored_records(app: Application) {
         .assert_error_output_contains("no stored records");
 }
 
+#[laravel::test(app = create)]
+async fn the_cli_lists_only_records_with_duplicate_queries_when_asked_for_issues(app: Application) {
+    app.get("/page").await;
+    app.get("/data").await;
+
+    app.command("debugbar:find --issues")
+        .await
+        .assert_successful()
+        .assert_output_contains("/page")
+        .assert_output_missing("/data");
+}
+
 #[laravel::test]
 async fn file_storage_keeps_records_for_another_process() {
     let directory = std::env::temp_dir().join(format!("debugbar-file-{}", std::process::id()));
@@ -364,6 +376,35 @@ async fn queries_from_excluded_paths_are_counted_but_not_listed() {
 
     assert_eq!(record["queries"], json!([]));
     assert_eq!(record["queries_excluded"], 4);
+}
+
+#[laravel::test]
+async fn excluded_queries_do_not_add_the_soft_limit_message() {
+    let app = configure()
+        .with_envs([
+            ("DEBUGBAR_QUERY_SOFT_LIMIT", "0"),
+            ("DEBUGBAR_QUERY_EXCLUDE_PATHS", "tests/common"),
+        ])
+        .create();
+
+    let record = record_of(&app, "/bound").await;
+
+    assert_eq!(record["queries_excluded"], 4);
+    assert_eq!(record["messages"], json!([]));
+}
+
+#[laravel::test]
+async fn the_soft_limit_message_appears_once_when_a_kept_query_passes_it() {
+    let app = configure().with_envs([("DEBUGBAR_QUERY_SOFT_LIMIT", "1")]).create();
+
+    let record = record_of(&app, "/bound").await;
+
+    let messages = record["messages"].as_array().unwrap();
+    let soft = messages
+        .iter()
+        .filter(|message| message["message"].as_str().unwrap().contains("soft limit of 1"))
+        .count();
+    assert_eq!(soft, 1);
 }
 
 #[laravel::test]

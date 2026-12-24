@@ -208,5 +208,9 @@ pub async fn remember() -> laravel::Result<&'static str> {
 pub async fn session(session: Session) -> &'static str {
     session.put("cart", json!(["book"]));
     session.put("api_token", "secret");
+    session.put("password", "hunter2");
+    session.put("password_hash_web", "$2y$10$abc");
+    session.put("_previous", json!({ "url": "http://localhost/cart" }));
+    session.put("profile", json!({ "name": "Ada", "api_key": "k-123" }));
     "stored"
 }
