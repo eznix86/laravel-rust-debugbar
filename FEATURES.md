@@ -152,7 +152,7 @@ Needs the `ai` cargo feature.
 |---|---|---|---|
 | Agent runs, model calls and tool calls on the timeline, with tokens | done | S, UI | nested by who called whom; streamed runs, jobs and commands too |
 | AI tab: totals, then each run with its steps and tools | done | UI | shown only when the request used AI |
-| Embeddings, classification, images, audio, transcription | done | S, UI | one row each |
+| Embeddings, classification, images, audio, transcription | done | S, UI | one row each, with counts, format and cache hits |
 | Prompts, answers, tool arguments and tool results | wontfix | | never stored |
 
 ## Exceptions
