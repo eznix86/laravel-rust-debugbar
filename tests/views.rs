@@ -61,7 +61,11 @@ async fn json_only() -> Json<serde_json::Value> {
 }
 
 fn app() -> Application {
-    configure()
+    app_with([])
+}
+
+fn app_with<const N: usize>(envs: [(&str, &str); N]) -> Application {
+    configure_with(envs)
         .with_views(|views, _| {
             views.engine("html", Plain).namespace("t", "tests/fixtures/views");
         })
@@ -113,9 +117,9 @@ async fn the_page_view_carries_the_data_the_handler_passed_and_its_parameter_cou
 }
 
 #[laravel::test]
-async fn sensitive_names_are_masked_at_every_depth_of_the_view_data() {
+async fn sensitive_names_are_masked_at_every_depth_of_the_view_data_when_secrets_are_hidden() {
     let _logging = logging(MessagesLayer::default());
-    let app = app();
+    let app = app_with([("DEBUGBAR_HIDE_SECRETS", "true")]);
 
     let record = record_of(&app, "/with-data").await;
     let value = &views(&record)[0]["value"];
@@ -126,6 +130,31 @@ async fn sensitive_names_are_masked_at_every_depth_of_the_view_data() {
     assert_eq!(value["user"]["devices"][0]["name"], "Phone");
     assert_eq!(value["user"]["devices"][0]["password"], "••••••");
     assert!(!value.to_string().contains("hunter2"));
+}
+
+#[laravel::test]
+async fn sensitive_names_are_shown_in_the_view_data_by_default() {
+    let _logging = logging(MessagesLayer::default());
+    let app = app();
+
+    let record = record_of(&app, "/with-data").await;
+    let value = &views(&record)[0]["value"];
+
+    assert_eq!(value["user"]["password"], "hunter2");
+    assert_eq!(value["user"]["profile"]["api_key"], "abc");
+    assert_eq!(value["user"]["devices"][0]["password"], "hunter3");
+}
+
+#[laravel::test]
+async fn a_name_in_the_masked_setting_is_masked_in_the_view_data_when_secrets_are_shown() {
+    let _logging = logging(MessagesLayer::default());
+    let app = app_with([("DEBUGBAR_MASKED", "title")]);
+
+    let record = record_of(&app, "/with-data").await;
+    let value = &views(&record)[0]["value"];
+
+    assert_eq!(value["title"], "••••••");
+    assert_eq!(value["user"]["password"], "hunter2");
 }
 
 #[laravel::test]

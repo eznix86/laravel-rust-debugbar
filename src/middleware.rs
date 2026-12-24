@@ -23,23 +23,13 @@ use crate::streaming::OnEnd;
 const MASK: &str = "••••••";
 const STACK_COOKIE: &str = "laravel_debugbar_stack";
 const BODY_LIMIT: usize = 64 * 1024;
-const MASKED_FIELDS: [&str; 6] = [
-    "password",
-    "password_confirmation",
-    "token",
-    "_token",
-    "secret",
-    "api_key",
-];
 
 pub(crate) fn mask_keys(value: Value, settings: &DebugbarConfig) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, value)| {
-                    let masked =
-                        MASKED_FIELDS.iter().any(|field| field.eq_ignore_ascii_case(&key)) || settings.is_masked(&key);
-                    let value = if masked {
+                    let value = if settings.is_masked_field(&key) {
                         Value::String(MASK.to_owned())
                     } else {
                         mask_keys(value, settings)
@@ -179,10 +169,12 @@ impl CollectRequests {
             .filter_map(|pair| pair.trim().split_once('='))
             .filter(|(name, _)| *name != STACK_COOKIE)
             .map(|(name, value)| {
-                let secret = name.ends_with("_session")
-                    || name.eq_ignore_ascii_case("xsrf-token")
-                    || self.settings.is_masked(name);
-                (name.to_owned(), if secret { MASK.to_owned() } else { value.to_owned() })
+                let value = if self.settings.is_masked_cookie(name) {
+                    MASK
+                } else {
+                    value
+                };
+                (name.to_owned(), value.to_owned())
             })
             .collect()
     }
@@ -514,16 +506,12 @@ impl CollectSession {
     }
 }
 
-const SESSION_SECRETS: [&str; 5] = ["password", "token", "secret", "api_key", "credentials"];
-
 fn mask_session(value: Value, settings: &DebugbarConfig) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, value)| {
-                    let lower = key.to_lowercase();
-                    let secret = SESSION_SECRETS.iter().any(|name| lower.contains(name)) || settings.is_masked(&key);
-                    let value = if secret {
+                    let value = if settings.is_masked_session_key(&key) {
                         Value::String(MASK.to_owned())
                     } else {
                         mask_session(value, settings)

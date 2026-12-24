@@ -152,8 +152,9 @@ async fn an_inertia_page_records_its_component_and_props(app: Application) {
     assert_eq!(record["inertia_props"], json!({ "user": { "name": "Taylor" } }));
 }
 
-#[laravel::test(app = create)]
-async fn a_secret_request_header_is_masked_and_the_others_are_kept(app: Application) {
+#[laravel::test]
+async fn a_secret_request_header_is_masked_and_the_others_are_kept_when_secrets_are_hidden() {
+    let app = configure_with([("DEBUGBAR_HIDE_SECRETS", "true")]).create();
     let response = app
         .get("/inertia")
         .header("authorization", "Bearer secret")
@@ -173,6 +174,20 @@ async fn a_secret_request_header_is_masked_and_the_others_are_kept(app: Applicat
             .as_array()
             .unwrap()
             .contains(&json!(["x-trace", "abc"]))
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_secret_request_header_is_shown_by_default(app: Application) {
+    let response = app.get("/inertia").header("authorization", "Bearer secret").await;
+
+    let record = record_from(&app, &response).await;
+
+    assert!(
+        record["request_headers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["authorization", "Bearer secret"]))
     );
 }
 
