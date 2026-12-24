@@ -1,6 +1,7 @@
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::header;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel_rust_debugbar::DebugbarServiceProvider;
 pub use serde_json::Value;
@@ -36,6 +37,26 @@ pub fn configure() -> ApplicationBuilder {
 
 pub fn create() -> Application {
     configure().create()
+}
+
+pub fn configure_with<const N: usize>(envs: [(&str, &str); N]) -> ApplicationBuilder {
+    configure().with_envs(envs)
+}
+
+pub fn sqlite_file(name: &str) -> std::path::PathBuf {
+    let file = std::env::temp_dir().join(format!("debugbar-{name}-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    file
+}
+
+pub fn sqlite_app(file: &std::path::Path) -> ApplicationBuilder {
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+
+    configure_with([("DEBUGBAR_STORAGE", "database")]).with_config(move |config, _| {
+        config
+            .section_mut::<Database>()
+            .add_connection("sqlite", ConnectionConfig::new(url.as_str()));
+    })
 }
 
 pub async fn page() -> laravel::Result<impl IntoResponse> {
@@ -94,9 +115,27 @@ pub async fn select_one() -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn record_of(app: &Application, path: &str) -> Value {
-    let id = app.get(path).await.header("x-debugbar-id").unwrap().to_owned();
+pub async fn record_id(app: &Application, path: &str) -> String {
+    app.get(path).await.header("x-debugbar-id").unwrap().to_owned()
+}
+
+pub async fn record_from(app: &Application, response: &TestResponse) -> Value {
+    let id = response.header("x-debugbar-id").unwrap();
     app.get(format!("/_debugbar/requests/{id}")).await.json()
+}
+
+pub async fn record_of(app: &Application, path: &str) -> Value {
+    let id = record_id(app, path).await;
+    app.get(format!("/_debugbar/requests/{id}")).await.json()
+}
+
+pub fn strings<'a>(value: &'a Value, field: &str) -> Vec<&'a str> {
+    value[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect()
 }
 
 pub async fn notify() -> laravel::Result<&'static str> {
@@ -123,6 +162,27 @@ pub fn extra_routes(route: &mut laravel::routing::Router) {
     route.get("/person", person);
     route.get("/stream", stream);
     route.get("/allocate", allocate);
+    route.post("/everything", everything);
+    route.get("/logged", logged);
+}
+
+pub async fn logged() -> laravel::Result<&'static str> {
+    select_one().await?;
+    laravel_rust_debugbar::message("orders", "Order shipped");
+
+    Ok("logged")
+}
+
+pub async fn everything(session: Session) -> laravel::Result<impl IntoResponse> {
+    select_one().await?;
+    laravel_rust_debugbar::message("orders", "Order shipped");
+    laravel_rust_debugbar::measure("work", async {}).await;
+    laravel_rust_debugbar::add_error(&std::io::Error::other("disk is full"));
+    session.put("cart", json!(["book"]));
+    laravel::cache::put("color", &"blue", laravel::time::ToSpan::minutes(5)).await?;
+    notify().await?;
+
+    Ok(inertia_page().await)
 }
 
 pub async fn allocate() -> String {

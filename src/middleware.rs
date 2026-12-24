@@ -586,12 +586,20 @@ mod tests {
                 ("empty".to_owned(), String::new()),
             ]
         );
+    }
+
+    #[test]
+    fn a_lone_percent_sign_is_left_as_it_is() {
         assert_eq!(decode("100%"), "100%");
     }
 
     #[test]
     fn stacked_ids_are_read_from_the_cookie_header() {
         assert_eq!(stacked_ids("a=1; laravel_debugbar_stack=12.34; b=2"), [12, 34]);
+    }
+
+    #[test]
+    fn a_cookie_header_without_the_stack_has_no_stacked_ids() {
         assert!(stacked_ids("a=1").is_empty());
     }
 }
