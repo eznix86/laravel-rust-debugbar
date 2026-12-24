@@ -7,13 +7,14 @@ use common::{Value, configure, record_of};
 use futures_util::{StreamExt as _, stream};
 use laravel::ai::events::{EmbeddingsGenerated, TranscriptionGenerated};
 use laravel::ai::{
-    self, FinishReason, Message, Role, StepEvent, StepRequest, StepResponse, StepStream, TextProvider, ToolCall, Usage,
+    self, Attachment, FinishReason, Message, Role, StepEvent, StepRequest, StepResponse, StepStream, Stop,
+    TextProvider, ToolCall, Usage,
 };
 use laravel::config::ai::{Ai, ProviderConfig};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 use laravel::testing::prelude::*;
-use laravel_rust_debugbar::{History, MessagesLayer, RequestRecord};
+use laravel_rust_debugbar::{AiContent, History, MessagesLayer, RequestRecord};
 use tracing::Instrument as _;
 use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -21,6 +22,8 @@ const PROMPT: &str = "PROMPT-SECRET";
 const ARGUMENT: &str = "ARGUMENT-SECRET";
 const RESULT: &str = "RESULT-SECRET";
 const OUTPUT: &str = "OUTPUT-SECRET";
+const REASONING: &str = "REASONING-SECRET";
+const NESTED_TOKEN: &str = "NESTED-TOKEN-SECRET";
 const API_KEY: &str = "configured-key-12345";
 const QUESTION: &str = "QUESTION-SECRET";
 const TRANSCRIPT: &str = "TRANSCRIPT-SECRET";
@@ -40,6 +43,8 @@ impl Scripted {
             "concierge" => vec!["look_up", "forecast"],
             "clumsy" => vec!["explode"],
             "boss" => vec!["delegate"],
+            "chief" => vec!["delegate_recorded"],
+            "careful" => vec!["look_up"],
             _ => Vec::new(),
         };
         let asked = request
@@ -52,7 +57,11 @@ impl Scripted {
             .map(|name| ToolCall {
                 id: format!("call_{name}"),
                 name: (*name).to_owned(),
-                arguments: json!({ "subject": ARGUMENT }),
+                arguments: if instructions == "careful" {
+                    json!({ "subject": ARGUMENT, "options": { "filters": [{ "token": NESTED_TOKEN }] } })
+                } else {
+                    json!({ "subject": ARGUMENT })
+                },
                 result_id: None,
             })
             .collect();
@@ -69,12 +78,17 @@ impl Scripted {
                 FinishReason::ToolCalls
             },
             tool_calls: calls,
+            reasoning: if instructions == "thoughtful" {
+                REASONING.to_owned()
+            } else {
+                String::new()
+            },
             usage: Usage {
                 input_tokens: 100,
                 output_tokens: 20,
                 cache_read_input_tokens: Some(7),
+                cache_write_input_tokens: Some(5),
                 reasoning_tokens: Some(3),
-                ..Usage::default()
             },
             provider: request.provider.clone(),
             model: request.model.clone(),
@@ -126,6 +140,84 @@ async fn explode(subject: String) -> laravel::Result<String> {
 /// Ask a helper.
 async fn delegate(subject: String) -> laravel::Result<String> {
     Ok(ai::agent("helper").prompt(subject).await?.output)
+}
+
+#[laravel::ai::tool]
+/// Ask a helper that is recorded.
+async fn delegate_recorded(subject: String) -> laravel::Result<String> {
+    Ok(ai::agent("helper").middleware(AiContent).prompt(subject).await?.output)
+}
+
+async fn recorded(instructions: &str, prompt: impl Into<String>) -> laravel::Result<&'static str> {
+    ai::agent(instructions)
+        .tools(ai::tools![look_up, forecast, explode, delegate_recorded])
+        .middleware(AiContent)
+        .prompt(prompt)
+        .await?;
+    Ok("ok")
+}
+
+async fn recorded_concierge() -> laravel::Result<&'static str> {
+    recorded("concierge", PROMPT).await
+}
+
+async fn recorded_stopped() -> laravel::Result<&'static str> {
+    ai::agent("concierge")
+        .tools(ai::tools![look_up, forecast])
+        .middleware(AiContent)
+        .stop_when(Stop::after_steps(1))
+        .prompt(PROMPT)
+        .await?;
+    Ok("ok")
+}
+
+async fn recorded_reasoning() -> laravel::Result<&'static str> {
+    recorded("thoughtful", PROMPT).await
+}
+
+async fn recorded_clumsy() -> laravel::Result<&'static str> {
+    recorded("clumsy", PROMPT).await
+}
+
+async fn recorded_chief() -> laravel::Result<&'static str> {
+    recorded("chief", PROMPT).await
+}
+
+async fn recorded_careful() -> laravel::Result<&'static str> {
+    recorded("careful", PROMPT).await
+}
+
+async fn recorded_key() -> laravel::Result<&'static str> {
+    recorded("plain", format!("my key is {API_KEY} and sk-live-abcdefgh1234")).await
+}
+
+async fn recorded_written() -> laravel::Result<&'static str> {
+    recorded("plain", r#"{"order":7,"token":"abc"}"#).await
+}
+
+async fn recorded_long() -> laravel::Result<&'static str> {
+    recorded("plain", "é".repeat(10_001)).await
+}
+
+async fn recorded_attached() -> laravel::Result<&'static str> {
+    ai::agent("plain")
+        .middleware(AiContent)
+        .attach(Attachment::from_bytes("IMAGE-BYTES", "image/png"))
+        .prompt(PROMPT)
+        .await?;
+    Ok("ok")
+}
+
+async fn recorded_streamed() -> laravel::Result<&'static str> {
+    let mut events = ai::agent("concierge")
+        .tools(ai::tools![look_up, forecast])
+        .middleware(AiContent)
+        .prompt(PROMPT)
+        .stream();
+    while let Some(event) = events.next().await {
+        event?;
+    }
+    Ok("ok")
 }
 
 async fn concierge() -> laravel::Result<&'static str> {
@@ -296,6 +388,17 @@ fn app() -> Application {
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/concierge", concierge);
+                route.get("/recorded-concierge", recorded_concierge);
+                route.get("/recorded-stopped", recorded_stopped);
+                route.get("/recorded-reasoning", recorded_reasoning);
+                route.get("/recorded-clumsy", recorded_clumsy);
+                route.get("/recorded-chief", recorded_chief);
+                route.get("/recorded-careful", recorded_careful);
+                route.get("/recorded-key", recorded_key);
+                route.get("/recorded-written", recorded_written);
+                route.get("/recorded-long", recorded_long);
+                route.get("/recorded-attached", recorded_attached);
+                route.get("/recorded-streamed", recorded_streamed);
                 route.get("/two-runs", two_runs);
                 route.get("/clumsy", clumsy);
                 route.get("/broken", broken);
@@ -359,7 +462,7 @@ async fn a_run_records_its_model_and_tool_calls_with_tokens_and_durations(app: A
     assert_eq!(models.len(), 2);
     assert_eq!(
         models[0]["usage"],
-        json!({ "input_tokens": 100, "output_tokens": 20, "cached_tokens": 7, "reasoning_tokens": 3 })
+        json!({ "input_tokens": 100, "output_tokens": 20, "cached_tokens": 7, "cache_write_tokens": 5, "reasoning_tokens": 3 })
     );
     assert_eq!(runs[0]["usage"]["input_tokens"], 200);
     assert_eq!(runs[0]["usage"]["output_tokens"], 40);
@@ -700,4 +803,309 @@ fn a_record_stored_before_ai_activity_was_collected_still_loads() {
     let loaded: RequestRecord = serde_json::from_value(stored).unwrap();
 
     assert!(loaded.ai.is_empty());
+}
+
+fn models(spans: &[Value]) -> Vec<&Value> {
+    of_kind(spans, "model")
+}
+
+fn entry<'a>(side: &'a Value, label: &str) -> &'a Value {
+    side.as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["label"] == label)
+        .map(|entry| &entry["value"])
+        .unwrap_or_else(|| panic!("no {label} in {side}"))
+}
+
+fn labels(side: &Value) -> Vec<&str> {
+    side.as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["label"].as_str().unwrap())
+        .collect()
+}
+
+#[laravel::test(app = app)]
+async fn a_tool_records_its_arguments_as_input(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-concierge").await);
+
+    let content = &tool(&spans, "look_up")["content"];
+    assert_eq!(entry(&content["input"], "Arguments"), &json!({ "subject": ARGUMENT }));
+}
+
+#[laravel::test(app = app)]
+async fn a_tool_records_its_result_as_output(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-concierge").await);
+
+    let content = &tool(&spans, "look_up")["content"];
+    assert_eq!(
+        entry(&content["output"], "Result"),
+        &json!(format!("{RESULT} {ARGUMENT}"))
+    );
+}
+
+#[laravel::test(app = app)]
+async fn the_first_model_call_records_the_instructions_and_the_prompt(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-concierge").await);
+
+    let input = &models(&spans)[0]["content"]["input"];
+    assert_eq!(
+        input,
+        &json!([
+            { "label": "Instructions", "value": "concierge" },
+            { "label": "User", "value": PROMPT },
+        ])
+    );
+}
+
+#[laravel::test(app = app)]
+async fn the_first_model_call_has_no_earlier_messages(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-concierge").await);
+
+    assert!(models(&spans)[0]["content"].get("earlier").is_none());
+}
+
+#[laravel::test(app = app)]
+async fn the_second_model_call_records_only_the_new_messages_and_how_many_came_before(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-concierge").await);
+
+    let content = &models(&spans)[1]["content"];
+    assert_eq!(content["earlier"], 2);
+    assert_eq!(
+        labels(&content["input"]),
+        ["Tool result: look_up", "Tool result: forecast"]
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_model_call_records_the_answer(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-concierge").await);
+
+    assert_eq!(
+        models(&spans)[1]["content"]["output"],
+        json!([{ "label": "Answer", "value": OUTPUT }])
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_model_call_records_its_reasoning_before_the_answer(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-reasoning").await);
+
+    assert_eq!(
+        models(&spans)[0]["content"]["output"],
+        json!([
+            { "label": "Reasoning", "value": REASONING },
+            { "label": "Answer", "value": OUTPUT },
+        ])
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_model_call_records_each_tool_call_it_asks_for(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-concierge").await);
+
+    let output = &models(&spans)[0]["content"]["output"];
+    assert_eq!(labels(output), ["Tool call: look_up", "Tool call: forecast"]);
+    assert_eq!(entry(output, "Tool call: look_up"), &json!({ "subject": ARGUMENT }));
+}
+
+#[laravel::test(app = app)]
+async fn a_nested_agent_records_its_own_messages_and_not_those_of_its_caller(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-chief").await);
+
+    let helper = models(&spans)
+        .into_iter()
+        .find(|model| model["content"]["input"][0]["value"] == "helper")
+        .unwrap();
+    assert_eq!(
+        helper["content"]["input"],
+        json!([
+            { "label": "Instructions", "value": "helper" },
+            { "label": "User", "value": ARGUMENT },
+        ])
+    );
+}
+
+#[laravel::test(app = app)]
+async fn the_caller_of_a_nested_agent_records_what_the_agent_answered_as_the_tool_result(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-chief").await);
+
+    let delegate = &tool(&spans, "delegate_recorded")["content"];
+    assert_eq!(entry(&delegate["output"], "Result"), &json!(OUTPUT));
+}
+
+#[laravel::test(app = app)]
+async fn a_failed_tool_records_its_arguments_and_no_result(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-clumsy").await);
+
+    let content = &tool(&spans, "explode")["content"];
+    assert_eq!(labels(&content["input"]), ["Arguments"]);
+    assert_eq!(content["output"], json!([]));
+}
+
+#[laravel::test(app = app)]
+async fn a_tool_whose_run_ends_before_another_model_call_has_no_result(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-stopped").await);
+
+    let content = &tool(&spans, "look_up")["content"];
+    assert_eq!(labels(&content["input"]), ["Arguments"]);
+    assert_eq!(content["output"], json!([]));
+}
+
+#[laravel::test(app = app)]
+async fn a_streamed_run_records_the_answer_and_the_tool_result(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-streamed").await);
+
+    assert_eq!(
+        models(&spans)[1]["content"]["output"],
+        json!([{ "label": "Answer", "value": OUTPUT }])
+    );
+    assert_eq!(
+        entry(&tool(&spans, "forecast")["content"]["output"], "Result"),
+        &json!(format!("{RESULT} {ARGUMENT}"))
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_masked_key_is_masked_at_any_depth_of_the_tool_arguments(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-careful").await);
+
+    let call = entry(&models(&spans)[0]["content"]["output"], "Tool call: look_up");
+    assert_eq!(call["options"]["filters"][0]["token"], "••••••");
+    assert_eq!(call["subject"], ARGUMENT);
+}
+
+#[laravel::test(app = app)]
+async fn a_masked_key_never_reaches_the_record_in_any_place(app: Application) {
+    let _logging = logging();
+
+    let record = record_of(&app, "/recorded-careful").await;
+
+    assert!(!record["ai"].to_string().contains(NESTED_TOKEN));
+}
+
+#[laravel::test(app = app)]
+async fn an_api_key_in_the_prompt_is_masked(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-key").await);
+
+    assert_eq!(
+        entry(&models(&spans)[0]["content"]["input"], "User"),
+        "my key is •••••• and ••••••"
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_key_in_a_text_that_is_json_is_masked(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-written").await);
+
+    assert_eq!(
+        entry(&models(&spans)[0]["content"]["input"], "User"),
+        &json!({"order": 7, "token": "••••••"})
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_value_over_ten_thousand_characters_is_cut_on_a_character(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-long").await);
+
+    let expected = format!("{}…", "é".repeat(10_000));
+    assert_eq!(entry(&models(&spans)[0]["content"]["input"], "User"), &json!(expected));
+}
+
+#[laravel::test(app = app)]
+async fn an_attachment_records_its_type_and_nothing_else(app: Application) {
+    let _logging = logging();
+
+    let record = record_of(&app, "/recorded-attached").await;
+
+    let spans = spans(&record);
+    assert_eq!(entry(&models(&spans)[0]["content"]["input"], "Attachment"), "image/png");
+    assert!(!record["ai"].to_string().contains("IMAGE-BYTES"));
+}
+
+#[laravel::test(app = app)]
+async fn an_agent_without_the_middleware_has_no_content_key(app: Application) {
+    let _logging = logging();
+
+    let record = record_of(&app, "/concierge").await;
+
+    assert!(
+        spans(&record)
+            .iter()
+            .all(|span| span.as_object().unwrap().get("content").is_none())
+    );
+}
+
+#[laravel::test(app = app)]
+async fn the_middleware_outside_a_recorded_request_leaves_the_run_unchanged(app: Application) {
+    let output = app
+        .scope(async || {
+            ai::agent("plain")
+                .middleware(AiContent)
+                .prompt(PROMPT)
+                .await
+                .unwrap()
+                .output
+        })
+        .await;
+
+    assert_eq!(output, OUTPUT);
+}
+
+#[laravel::test(app = app)]
+async fn a_model_call_records_its_cache_write_tokens(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/concierge").await);
+
+    assert_eq!(models(&spans)[0]["usage"]["cache_write_tokens"], 5);
+}
+
+#[test]
+fn a_stored_entry_without_cache_write_tokens_or_content_still_loads() {
+    let stored = json!({
+        "kind": "model", "name": "m", "provider": "p", "model": "m",
+        "start_ms": 0.0, "duration_ms": 1.0,
+        "usage": { "input_tokens": 1, "output_tokens": 2, "cached_tokens": 3, "reasoning_tokens": 4 }
+    });
+
+    let loaded: laravel_rust_debugbar::AiSpan = serde_json::from_value(stored).unwrap();
+
+    assert_eq!(loaded.usage.unwrap().cache_write_tokens, 0);
+    assert!(loaded.content.is_none());
 }

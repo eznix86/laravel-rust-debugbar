@@ -127,7 +127,27 @@ pub struct AiUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiEntry {
+    pub label: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AiPayload {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub earlier: usize,
+    pub input: Vec<AiEntry>,
+    pub output: Vec<AiEntry>,
+}
+
+fn is_zero(number: &usize) -> bool {
+    *number == 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -172,6 +192,8 @@ pub struct AiSpan {
     pub approvals: Vec<String>,
     #[serde(default)]
     pub details: Option<AiDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<AiPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

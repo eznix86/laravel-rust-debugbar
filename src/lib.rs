@@ -1,4 +1,6 @@
 #[cfg(feature = "ai")]
+mod ai_content;
+#[cfg(feature = "ai")]
 mod ai_listeners;
 #[cfg(feature = "ai")]
 mod ai_trace;
@@ -27,6 +29,8 @@ use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
+#[cfg(feature = "ai")]
+pub use ai_content::AiContent;
 pub use annotations::{
     Annotation, AnnotationStatus, AnnotationStore, Annotations, Component, Element, ResolveAnnotation, SKILL, Skills,
     WatchAnnotations,
@@ -37,8 +41,8 @@ pub use api::{
 pub use commands::{Clear, Find, Get, Queries};
 pub use config::DebugbarConfig;
 pub use history::{
-    Activity, ActivityKind, AiDetails, AiKind, AiSpan, AiUsage, Filter, History, Measure, Message, Query, RecordKind,
-    RequestRecord, RequestSummary,
+    Activity, ActivityKind, AiDetails, AiEntry, AiKind, AiPayload, AiSpan, AiUsage, Filter, History, Measure, Message,
+    Query, RecordKind, RequestRecord, RequestSummary,
 };
 pub use memory::CountingAllocator;
 pub use messages::MessagesLayer;

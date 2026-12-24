@@ -10,7 +10,7 @@ use tracing::span::{Attributes, Id};
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::history::{AiDetails, AiKind, AiSpan, AiUsage};
+use crate::history::{AiDetails, AiEntry, AiKind, AiPayload, AiSpan, AiUsage};
 use crate::recorder::{Recorder, current, milliseconds};
 
 const UNFINISHED: &str = "The run did not finish";
@@ -97,6 +97,16 @@ pub struct AiTrace {
     open: Vec<Open>,
     runs: HashMap<String, Run>,
     media: HashMap<String, Pending>,
+    models: HashMap<(String, u64), AiPayload>,
+    shown: HashMap<String, Shown>,
+    tool_entries: HashMap<(String, String), usize>,
+    tool_waiting: HashMap<(String, String), AiPayload>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Shown {
+    pub messages: usize,
+    pub instructions: bool,
 }
 
 struct Pending {
@@ -180,6 +190,7 @@ fn span(kind: AiKind, name: String, provider: String, model: String, start_ms: f
         failovers: Vec::new(),
         approvals: Vec::new(),
         details: None,
+        content: None,
     }
 }
 
@@ -287,6 +298,7 @@ impl AiTrace {
             .map(|(position, _)| position);
         let started = position.map(|position| self.open[position].started);
 
+        let content = self.models.remove(&(step.invocation_id.clone(), step.number));
         let mut call = span(
             AiKind::Model,
             step.model.clone(),
@@ -298,6 +310,7 @@ impl AiTrace {
         call.usage = step.usage;
         call.finish_reason = step.finish_reason;
         call.error = step.error;
+        call.content = content;
         let entry = self.push(call, Some(Parent::Entry(run)));
         if let Some(position) = position {
             self.open[position].entry = Some(entry);
@@ -360,9 +373,46 @@ impl AiTrace {
         if !successful && tool.error.is_none() {
             tool.error = Some("The tool failed".to_owned());
         }
+        let key = (invocation_id.to_owned(), call_id.to_owned());
+        tool.content = self.tool_waiting.remove(&key);
         let entry = self.push(tool, Some(Parent::Entry(run)));
+        self.tool_entries.insert(key, entry);
         if let Some(position) = position {
             self.open[position].entry = Some(entry);
+        }
+    }
+
+    pub fn model_input(&mut self, invocation_id: &str, number: u64, earlier: usize, input: Vec<AiEntry>) {
+        let payload = self.models.entry((invocation_id.to_owned(), number)).or_default();
+        payload.earlier = earlier;
+        payload.input = input;
+    }
+
+    pub fn model_output(&mut self, invocation_id: &str, number: u64, shown: Shown, output: Vec<AiEntry>) {
+        self.models
+            .entry((invocation_id.to_owned(), number))
+            .or_default()
+            .output = output;
+        self.shown.insert(invocation_id.to_owned(), shown);
+    }
+
+    pub fn shown(&self, invocation_id: &str) -> Shown {
+        self.shown.get(invocation_id).copied().unwrap_or_default()
+    }
+
+    pub fn tool_input(&mut self, invocation_id: &str, call_id: &str, input: AiEntry) {
+        self.tool_payload(invocation_id, call_id).input = vec![input];
+    }
+
+    pub fn tool_output(&mut self, invocation_id: &str, call_id: &str, output: AiEntry) {
+        self.tool_payload(invocation_id, call_id).output = vec![output];
+    }
+
+    fn tool_payload(&mut self, invocation_id: &str, call_id: &str) -> &mut AiPayload {
+        let key = (invocation_id.to_owned(), call_id.to_owned());
+        match self.tool_entries.get(&key) {
+            Some(entry) => self.entries[*entry].span.content.get_or_insert_with(AiPayload::default),
+            None => self.tool_waiting.entry(key).or_default(),
         }
     }
 
