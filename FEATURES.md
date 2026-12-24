@@ -10,7 +10,7 @@ Status:
 - **check**: possible only if a framework API exists that was not yet confirmed.
 - **blocked**: the framework does not expose the data. It needs an upstream change.
 
-Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js` and `debugbar.css`.
+Side: **S** is the Rust collector or endpoint. **UI** is `debugbar.js`, one file with its styles inside.
 
 ## Bar and UI
 

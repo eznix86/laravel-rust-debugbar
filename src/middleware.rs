@@ -187,6 +187,7 @@ impl CollectRequests {
             "editor": self.settings.editor,
             "root": self.settings.editor_root(&self.root),
             "prefix": self.settings.prefix(),
+            "language": "rust",
             "stacked": stacked,
             "features": {
                 "logs": self.settings.log_tail,
@@ -548,8 +549,7 @@ fn page_json(html: &str) -> Option<&str> {
 fn inject(html: &str, boot: &Value) -> String {
     let boot = boot.to_string().replace("</", "<\\/");
     let snippet = format!(
-        r#"<link rel="stylesheet" href="{css}"><script>window.__debugbar = {boot};</script><script src="{js}" defer></script>"#,
-        css = laravel::url::vendor_asset("debugbar", "debugbar.css"),
+        r#"<script>window.__debugbar = {boot};</script><script src="{js}" defer></script>"#,
         js = laravel::url::vendor_asset("debugbar", "debugbar.js"),
     );
 

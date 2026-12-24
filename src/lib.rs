@@ -19,9 +19,6 @@ mod storage;
 mod streaming;
 mod trace;
 
-#[cfg(feature = "browser-tests")]
-use chromiumoxide as _;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
