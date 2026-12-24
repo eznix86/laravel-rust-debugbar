@@ -37,7 +37,7 @@ pub use api::{
 pub use commands::{Clear, Find, Get, Queries};
 pub use config::DebugbarConfig;
 pub use history::{
-    Activity, ActivityKind, AiKind, AiSpan, AiUsage, Filter, History, Measure, Message, Query, RecordKind,
+    Activity, ActivityKind, AiDetails, AiKind, AiSpan, AiUsage, Filter, History, Measure, Message, Query, RecordKind,
     RequestRecord, RequestSummary,
 };
 pub use memory::CountingAllocator;

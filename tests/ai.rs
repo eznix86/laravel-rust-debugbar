@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use common::{Value, configure, record_of};
 use futures_util::{StreamExt as _, stream};
+use laravel::ai::events::{EmbeddingsGenerated, TranscriptionGenerated};
 use laravel::ai::{
     self, FinishReason, Message, Role, StepEvent, StepRequest, StepResponse, StepStream, TextProvider, ToolCall, Usage,
 };
@@ -21,6 +22,9 @@ const ARGUMENT: &str = "ARGUMENT-SECRET";
 const RESULT: &str = "RESULT-SECRET";
 const OUTPUT: &str = "OUTPUT-SECRET";
 const API_KEY: &str = "configured-key-12345";
+const QUESTION: &str = "QUESTION-SECRET";
+const TRANSCRIPT: &str = "TRANSCRIPT-SECRET";
+const IMAGE_FAILURE: &str = "the image service is down";
 
 struct Scripted;
 
@@ -187,6 +191,94 @@ async fn embedded() -> laravel::Result<&'static str> {
     Ok("ok")
 }
 
+async fn embedded_many() -> laravel::Result<&'static str> {
+    let _fake = ai::fake_embeddings().reply([ai::fake_embedding(8), ai::fake_embedding(8)]);
+    ai::embeddings([PROMPT, OUTPUT]).await?;
+    Ok("ok")
+}
+
+async fn classified() -> laravel::Result<&'static str> {
+    let _fake = ai::fake_classification().reply(true);
+    ai::classify(PROMPT)
+        .boolean("urgent", QUESTION)
+        .boolean("angry", QUESTION)
+        .await?;
+    Ok("ok")
+}
+
+async fn classification_failed() -> &'static str {
+    let _fake = ai::fake_classification().prevent_stray_classifications();
+    assert!(ai::classify(PROMPT).boolean("urgent", QUESTION).await.is_err());
+    "ok"
+}
+
+async fn classifications_together() -> &'static str {
+    let _fake = ai::fake_classification().reply(true).prevent_stray_classifications();
+    let (first, second) = tokio::join!(
+        ai::classify(PROMPT).boolean("urgent", QUESTION),
+        ai::classify(PROMPT).boolean("urgent", QUESTION),
+    );
+    assert!(first.is_ok() != second.is_ok());
+    "ok"
+}
+
+async fn run_then_failed_classification() -> laravel::Result<&'static str> {
+    concierge().await?;
+    classification_failed().await;
+    Ok("ok")
+}
+
+async fn imaged() -> laravel::Result<&'static str> {
+    let _fake = ai::fake_images().reply(b"IMAGE-BYTES".to_vec());
+    ai::image(PROMPT).await?;
+    Ok("ok")
+}
+
+async fn imaged_failed() -> &'static str {
+    let _fake = ai::fake_images().reply_with(|_| Err(laravel::Error::msg(IMAGE_FAILURE)));
+    assert!(ai::image(PROMPT).await.is_err());
+    "ok"
+}
+
+async fn spoken() -> laravel::Result<&'static str> {
+    let _fake = ai::fake_audio().reply_with_mime(b"AUDIO-BYTES".to_vec(), "audio/ogg");
+    ai::audio(PROMPT).await?;
+    Ok("ok")
+}
+
+async fn transcribed() -> laravel::Result<&'static str> {
+    let _fake = ai::fake_transcriptions().reply(TRANSCRIPT);
+    ai::transcribe(ai::Attachment::from_bytes(b"AUDIO-BYTES", "audio/mpeg")).await?;
+    Ok("ok")
+}
+
+async fn embedded_from_cache() -> laravel::Result<&'static str> {
+    laravel::event::dispatch(EmbeddingsGenerated {
+        invocation_id: "cached".to_owned(),
+        provider: "scripted".to_owned(),
+        model: "scripted-1".to_owned(),
+        input_count: 3,
+        dimensions: None,
+        usage: Usage::default(),
+        cache_hits: 2,
+        cache_misses: 1,
+    })
+    .await?;
+    Ok("ok")
+}
+
+async fn transcribed_with_length() -> laravel::Result<&'static str> {
+    laravel::event::dispatch(TranscriptionGenerated {
+        invocation_id: "timed".to_owned(),
+        provider: "scripted".to_owned(),
+        model: "scripted-1".to_owned(),
+        audio_seconds: Some(65.5),
+        usage: Usage::default(),
+    })
+    .await?;
+    Ok("ok")
+}
+
 fn app() -> Application {
     configure()
         .with_providers(|providers| {
@@ -211,6 +303,17 @@ fn app() -> Application {
                 route.get("/streamed", streamed);
                 route.get("/streamed-body", streamed_body);
                 route.get("/embedded", embedded);
+                route.get("/embedded-many", embedded_many);
+                route.get("/classified", classified);
+                route.get("/classification-failed", classification_failed);
+                route.get("/classifications-together", classifications_together);
+                route.get("/run-then-failed-classification", run_then_failed_classification);
+                route.get("/imaged", imaged);
+                route.get("/imaged-failed", imaged_failed);
+                route.get("/spoken", spoken);
+                route.get("/transcribed", transcribed);
+                route.get("/embedded-from-cache", embedded_from_cache);
+                route.get("/transcribed-with-length", transcribed_with_length);
             });
         })
         .create()
@@ -383,6 +486,185 @@ async fn embeddings_show_as_one_entry_with_their_provider_and_model(app: Applica
     assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
     assert!(!spans[0]["model"].as_str().unwrap().is_empty());
     assert!(spans[0]["duration_ms"].is_f64());
+}
+
+#[laravel::test(app = app)]
+async fn embeddings_record_their_input_count_and_dimensions(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/embedded-many").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
+    assert_eq!(spans[0]["details"]["inputs"], 2);
+    assert_eq!(spans[0]["details"]["dimensions"], 8);
+}
+
+#[laravel::test(app = app)]
+async fn a_classification_is_one_entry_with_its_question_count(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/classified").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
+    assert_eq!(spans[0]["kind"], "classification");
+    assert_eq!(spans[0]["name"], "Classification");
+    assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
+    assert!(!spans[0]["model"].as_str().unwrap().is_empty());
+    assert!(spans[0]["duration_ms"].is_f64());
+    assert_eq!(spans[0]["error"], Value::Null);
+    assert_eq!(spans[0]["details"], json!({ "questions": 2 }));
+}
+
+#[laravel::test(app = app)]
+async fn a_classification_that_never_finishes_is_one_failed_entry_with_its_question_count(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/classification-failed").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
+    assert_eq!(spans[0]["kind"], "classification");
+    assert_eq!(spans[0]["error"], "The classification did not finish");
+    assert_eq!(spans[0]["details"], json!({ "questions": 1 }));
+    assert!(spans[0]["duration_ms"].as_f64().is_some_and(|duration| duration > 0.0));
+    assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
+}
+
+#[laravel::test(app = app)]
+async fn a_good_and_a_failed_classification_at_the_same_time_are_two_entries(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/classifications-together").await);
+
+    assert_eq!(spans.len(), 2, "{spans:#?}");
+    assert_eq!(spans.iter().filter(|span| span["error"].is_null()).count(), 1);
+    assert_eq!(
+        spans
+            .iter()
+            .filter(|span| span["error"] == "The classification did not finish")
+            .count(),
+        1
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_failed_classification_comes_last_and_the_run_keeps_its_children(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/run-then-failed-classification").await);
+
+    let last = spans.last().unwrap();
+    assert_eq!(last["kind"], "classification");
+    assert_eq!(last["parent"], Value::Null);
+    for child in of_kind(&spans, "model").iter().chain(&of_kind(&spans, "tool")) {
+        assert_eq!(run_of(&spans, child)["kind"], "agent");
+    }
+}
+
+#[laravel::test(app = app)]
+async fn an_image_is_one_entry_with_its_image_count(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/imaged").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
+    assert_eq!(spans[0]["kind"], "image");
+    assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
+    assert!(!spans[0]["model"].as_str().unwrap().is_empty());
+    assert!(spans[0]["duration_ms"].is_f64());
+    assert_eq!(spans[0]["details"], json!({ "images": 1 }));
+}
+
+#[laravel::test(app = app)]
+async fn a_failed_image_keeps_its_error(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/imaged-failed").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
+    assert_eq!(spans[0]["kind"], "image");
+    assert!(spans[0]["error"].as_str().unwrap().contains(IMAGE_FAILURE));
+    assert_eq!(spans[0]["details"], Value::Null);
+}
+
+#[laravel::test(app = app)]
+async fn audio_is_one_entry_with_its_mime_type(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/spoken").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
+    assert_eq!(spans[0]["kind"], "audio");
+    assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
+    assert!(!spans[0]["model"].as_str().unwrap().is_empty());
+    assert!(spans[0]["duration_ms"].is_f64());
+    assert_eq!(spans[0]["details"], json!({ "mime_type": "audio/ogg" }));
+}
+
+#[laravel::test(app = app)]
+async fn a_transcription_is_one_entry_with_its_provider_and_model(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/transcribed").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
+    assert_eq!(spans[0]["kind"], "transcription");
+    assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
+    assert!(!spans[0]["model"].as_str().unwrap().is_empty());
+    assert!(spans[0]["duration_ms"].is_f64());
+}
+
+#[laravel::test(app = app)]
+async fn embeddings_record_how_many_inputs_came_from_the_cache(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/embedded-from-cache").await);
+
+    assert_eq!(
+        spans[0]["details"],
+        json!({ "inputs": 3, "cache_hits": 2, "cache_misses": 1 })
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_transcription_records_the_length_of_its_audio(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/transcribed-with-length").await);
+
+    assert_eq!(spans[0]["details"], json!({ "audio_seconds": 65.5 }));
+}
+
+#[laravel::test(app = app)]
+async fn no_input_question_image_audio_or_transcript_reaches_the_record(app: Application) {
+    let _logging = logging();
+
+    for path in [
+        "/embedded-many",
+        "/classified",
+        "/classification-failed",
+        "/imaged",
+        "/spoken",
+        "/transcribed",
+    ] {
+        let stored = record_of(&app, path).await["ai"].to_string();
+
+        assert!(stored.len() > 2, "{path}");
+        for secret in [PROMPT, OUTPUT, QUESTION, TRANSCRIPT, "IMAGE-BYTES", "AUDIO-BYTES"] {
+            assert!(!stored.contains(secret), "{path} stored {secret}: {stored}");
+        }
+    }
+}
+
+#[test]
+fn a_stored_entry_without_details_still_loads() {
+    let stored = json!({
+        "kind": "embeddings", "name": "Embeddings", "provider": "p", "model": "m",
+        "start_ms": 0.0, "duration_ms": 1.0
+    });
+
+    let loaded: laravel_rust_debugbar::AiSpan = serde_json::from_value(stored).unwrap();
+
+    assert!(loaded.details.is_none());
 }
 
 #[laravel::test(app = app)]

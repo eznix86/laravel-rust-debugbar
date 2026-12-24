@@ -25,7 +25,7 @@ laravel-rust-debugbar = { version = "0.5", default-features = false, features = 
 
 The optional `sqlite-storage` and `redis-storage` features add the SQLite and Redis storages.
 
-The optional `ai` feature shows agent runs, model calls and tool calls, with their tokens. Prompts, answers and tool arguments are never stored.
+The optional `ai` feature shows agent runs, model calls and tool calls, with their tokens. It also shows embedding, classification, image, audio and transcription calls, with their counts. Prompts, answers and tool arguments are never stored.
 
 Register the provider in `src/app.rs`:
 

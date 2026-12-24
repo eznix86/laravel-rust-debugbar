@@ -10,10 +10,12 @@ use tracing::span::{Attributes, Id};
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::history::{AiKind, AiSpan, AiUsage};
+use crate::history::{AiDetails, AiKind, AiSpan, AiUsage};
 use crate::recorder::{Recorder, current, milliseconds};
 
 const UNFINISHED: &str = "The run did not finish";
+const UNFINISHED_CLASSIFICATION: &str = "The classification did not finish";
+const CLASSIFY: &str = "laravel.ai.classify";
 
 #[derive(Default)]
 struct Followed(Mutex<Option<Arc<Recorder>>>);
@@ -94,7 +96,26 @@ pub struct AiTrace {
     entries: Vec<Entry>,
     open: Vec<Open>,
     runs: HashMap<String, Run>,
-    media: HashMap<String, Instant>,
+    media: HashMap<String, Pending>,
+}
+
+struct Pending {
+    kind: AiKind,
+    at: Instant,
+    start_ms: f64,
+    provider: String,
+    model: String,
+    details: Option<AiDetails>,
+    span: Option<u64>,
+    duration_ms: Option<f64>,
+}
+
+pub struct Call {
+    pub invocation_id: String,
+    pub kind: AiKind,
+    pub provider: String,
+    pub model: String,
+    pub details: Option<AiDetails>,
 }
 
 pub struct Step {
@@ -115,6 +136,33 @@ pub struct Media {
     pub model: String,
     pub usage: Option<AiUsage>,
     pub error: Option<String>,
+    pub details: Option<AiDetails>,
+}
+
+impl AiDetails {
+    pub(crate) fn or(self, other: Self) -> Self {
+        Self {
+            inputs: self.inputs.or(other.inputs),
+            dimensions: self.dimensions.or(other.dimensions),
+            cache_hits: self.cache_hits.or(other.cache_hits),
+            cache_misses: self.cache_misses.or(other.cache_misses),
+            questions: self.questions.or(other.questions),
+            images: self.images.or(other.images),
+            mime_type: self.mime_type.or(other.mime_type),
+            audio_seconds: self.audio_seconds.or(other.audio_seconds),
+        }
+    }
+
+    pub(crate) fn known(self) -> Option<Self> {
+        (self != Self::default()).then_some(self)
+    }
+}
+
+fn merged(finished: Option<AiDetails>, started: Option<AiDetails>) -> Option<AiDetails> {
+    match (finished, started) {
+        (Some(finished), Some(started)) => finished.or(started).known(),
+        (finished, started) => finished.or(started),
+    }
 }
 
 fn span(kind: AiKind, name: String, provider: String, model: String, start_ms: f64) -> AiSpan {
@@ -131,6 +179,7 @@ fn span(kind: AiKind, name: String, provider: String, model: String, start_ms: f
         error: None,
         failovers: Vec::new(),
         approvals: Vec::new(),
+        details: None,
     }
 }
 
@@ -353,8 +402,45 @@ impl AiTrace {
         self.entries[entry].span.approvals = tools;
     }
 
-    pub fn media_started(&mut self, invocation_id: &str) {
-        self.media.insert(invocation_id.to_owned(), Instant::now());
+    pub fn media_started(&mut self, recorder: &Recorder, call: Call) {
+        let at = Instant::now();
+        self.media.insert(
+            call.invocation_id,
+            Pending {
+                kind: call.kind,
+                at,
+                start_ms: recorder.since_start(at),
+                provider: call.provider,
+                model: call.model,
+                details: call.details,
+                span: None,
+                duration_ms: None,
+            },
+        );
+    }
+
+    fn classify_opened(&mut self, key: u64, provider: &str, model: &str, questions: u64) {
+        let position = self
+            .media
+            .values_mut()
+            .filter(|pending| {
+                pending.kind == AiKind::Classification
+                    && pending.span.is_none()
+                    && pending.provider == provider
+                    && pending.model == model
+                    && pending.details.as_ref().and_then(|details| details.questions) == Some(questions)
+            })
+            .min_by_key(|pending| pending.at);
+        if let Some(pending) = position {
+            pending.span = Some(key);
+        }
+    }
+
+    fn closed(&mut self, key: u64) {
+        let now = Instant::now();
+        for pending in self.media.values_mut().filter(|pending| pending.span == Some(key)) {
+            pending.duration_ms = Some(since(pending.at, now));
+        }
     }
 
     pub fn media_finished(&mut self, recorder: &Recorder, media: Media) {
@@ -373,11 +459,14 @@ impl AiTrace {
             name.to_owned(),
             media.provider,
             media.model,
-            recorder.since_start(started.unwrap_or(now)),
+            started
+                .as_ref()
+                .map_or_else(|| recorder.since_start(now), |started| started.start_ms),
         );
-        entry.duration_ms = started.map(|started| since(started, now));
+        entry.duration_ms = started.as_ref().map(|started| since(started.at, now));
         entry.usage = media.usage;
         entry.error = media.error;
+        entry.details = merged(media.details, started.and_then(|started| started.details));
         self.push(entry, None);
     }
 
@@ -454,7 +543,29 @@ impl AiTrace {
         }
     }
 
-    pub fn finish(self) -> Vec<AiSpan> {
+    fn unfinished_classifications(&mut self) {
+        let mut pending: Vec<Pending> = std::mem::take(&mut self.media)
+            .into_values()
+            .filter(|pending| pending.kind == AiKind::Classification)
+            .collect();
+        pending.sort_by(|first, second| first.start_ms.total_cmp(&second.start_ms));
+        for pending in pending {
+            let mut entry = span(
+                AiKind::Classification,
+                "Classification".to_owned(),
+                pending.provider,
+                pending.model,
+                pending.start_ms,
+            );
+            entry.duration_ms = pending.duration_ms;
+            entry.error = Some(UNFINISHED_CLASSIFICATION.to_owned());
+            entry.details = pending.details;
+            self.push(entry, None);
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<AiSpan> {
+        self.unfinished_classifications();
         let tools: HashMap<u64, usize> = self
             .open
             .iter()
@@ -507,7 +618,7 @@ pub fn span_opened<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     let name = attributes.metadata().name();
-    if !matches!(name, "ai.prompt" | "ai.step" | "ai.tool") {
+    if !matches!(name, "ai.prompt" | "ai.step" | "ai.tool" | CLASSIFY) {
         return;
     }
     let Some(recorder) = crate::recorder::in_request().or(scoped).or_else(followed) else {
@@ -525,6 +636,14 @@ pub fn span_opened<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
 
     let mut fields = SpanFields::default();
     attributes.record(&mut fields);
+    if name == CLASSIFY {
+        let key = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (provider, model) = (fields.take("provider"), fields.take("model"));
+        let questions = fields.take("question_count").parse().unwrap_or_default();
+        recorder.trace_ai(|_, trace| trace.classify_opened(key, &provider, &model, questions));
+        span.extensions_mut().insert(Mark { recorder, key });
+        return;
+    }
     let what = match name {
         "ai.prompt" => What::Prompt {
             agent: fields.take("gen_ai.agent.name"),
@@ -564,5 +683,18 @@ pub fn span_exited<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(id: &Id, co
         .map(|mark| (mark.recorder.clone(), mark.key));
     if let Some((recorder, key)) = mark {
         recorder.trace_ai(|recorder, trace| trace.exited(recorder, key));
+    }
+}
+
+pub fn span_closed<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(id: &Id, context: &Context<'_, S>) {
+    let Some(span) = context.span(id) else {
+        return;
+    };
+    let mark = span
+        .extensions()
+        .get::<Mark>()
+        .map(|mark| (mark.recorder.clone(), mark.key));
+    if let Some((recorder, key)) = mark {
+        recorder.trace_ai(|_, trace| trace.closed(key));
     }
 }

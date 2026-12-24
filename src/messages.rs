@@ -152,6 +152,8 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
     }
 
     fn on_close(&self, id: Id, context: Context<'_, S>) {
+        #[cfg(feature = "ai")]
+        crate::ai_trace::span_closed(&id, &context);
         let (Some(history), Some(span)) = (&self.history, context.span(&id)) else {
             return;
         };

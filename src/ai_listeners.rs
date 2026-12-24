@@ -8,8 +8,8 @@ use laravel::ai::events::{
 use laravel::config::ai::{Ai, ProviderConfig};
 use laravel::event::{Dispatcher, Event};
 
-use crate::ai_trace::{AiTrace, Media, Step, recorder};
-use crate::history::{AiKind, AiUsage};
+use crate::ai_trace::{AiTrace, Call, Media, Step, recorder};
+use crate::history::{AiDetails, AiKind, AiUsage};
 use crate::recorder::Recorder;
 
 const MASK: &str = "••••••";
@@ -41,6 +41,66 @@ fn usage(usage: &Usage) -> Option<AiUsage> {
         reasoning_tokens: usage.reasoning_tokens.unwrap_or_default(),
     };
     (usage != AiUsage::default()).then_some(usage)
+}
+
+fn count(number: usize) -> Option<u64> {
+    (number > 0).then_some(number as u64)
+}
+
+fn embeddings_started(event: &GeneratingEmbeddings) -> Option<AiDetails> {
+    AiDetails {
+        inputs: count(event.input_count),
+        dimensions: event.dimensions.and_then(|dimensions| count(dimensions as usize)),
+        ..AiDetails::default()
+    }
+    .known()
+}
+
+fn embeddings_generated(event: &EmbeddingsGenerated) -> Option<AiDetails> {
+    AiDetails {
+        inputs: count(event.input_count),
+        dimensions: event.dimensions.and_then(|dimensions| count(dimensions as usize)),
+        cache_hits: count(event.cache_hits),
+        cache_misses: count(event.cache_misses),
+        ..AiDetails::default()
+    }
+    .known()
+}
+
+fn images_generated(event: &ImageGenerated) -> Option<AiDetails> {
+    AiDetails {
+        images: count(event.image_count),
+        ..AiDetails::default()
+    }
+    .known()
+}
+
+fn audio_generated(event: &AudioGenerated) -> Option<AiDetails> {
+    AiDetails {
+        mime_type: Some(event.mime_type.clone()).filter(|mime_type| !mime_type.is_empty()),
+        ..AiDetails::default()
+    }
+    .known()
+}
+
+fn transcription_generated(event: &TranscriptionGenerated) -> Option<AiDetails> {
+    AiDetails {
+        audio_seconds: event.audio_seconds.filter(|seconds| *seconds > 0.0),
+        ..AiDetails::default()
+    }
+    .known()
+}
+
+fn questions(number: usize) -> Option<AiDetails> {
+    AiDetails {
+        questions: count(number),
+        ..AiDetails::default()
+    }
+    .known()
+}
+
+fn nothing<T>(_: &T) -> Option<AiDetails> {
+    None
 }
 
 fn configured_keys() -> Vec<String> {
@@ -202,9 +262,20 @@ async fn approval_requested(event: Event<ToolApprovalRequested>) {
 }
 
 macro_rules! media {
-    ($events:ident, $kind:ident, $started:ty, $finished:ty, $failed:ty) => {
+    ($events:ident, $kind:ident, $started:ty, $finished:ty, $failed:ty, $begun:expr, $ended:expr) => {
         $events.listen_at_dispatch(|event: Event<$started>| async move {
-            trace(|_, trace| trace.media_started(&event.invocation_id));
+            trace(|recorder, trace| {
+                trace.media_started(
+                    recorder,
+                    Call {
+                        invocation_id: event.invocation_id.clone(),
+                        kind: AiKind::$kind,
+                        provider: event.provider.clone(),
+                        model: event.model.clone(),
+                        details: $begun(&*event),
+                    },
+                );
+            });
         });
         $events.listen_at_dispatch(|event: Event<$finished>| async move {
             trace(|recorder, trace| {
@@ -217,6 +288,7 @@ macro_rules! media {
                         model: event.model.clone(),
                         usage: usage(&event.usage),
                         error: None,
+                        details: $ended(&*event),
                     },
                 );
             });
@@ -233,6 +305,7 @@ macro_rules! media {
                         model: event.model.clone(),
                         usage: None,
                         error: Some(error),
+                        details: None,
                     },
                 );
             });
@@ -254,19 +327,50 @@ pub fn listen(events: &mut Dispatcher) {
         Embeddings,
         GeneratingEmbeddings,
         EmbeddingsGenerated,
-        EmbeddingsFailed
+        EmbeddingsFailed,
+        embeddings_started,
+        embeddings_generated
     );
-    media!(events, Image, GeneratingImage, ImageGenerated, ImageFailed);
-    media!(events, Audio, GeneratingAudio, AudioGenerated, AudioFailed);
+    media!(
+        events,
+        Image,
+        GeneratingImage,
+        ImageGenerated,
+        ImageFailed,
+        nothing,
+        images_generated
+    );
+    media!(
+        events,
+        Audio,
+        GeneratingAudio,
+        AudioGenerated,
+        AudioFailed,
+        nothing,
+        audio_generated
+    );
     media!(
         events,
         Transcription,
         GeneratingTranscription,
         TranscriptionGenerated,
-        TranscriptionFailed
+        TranscriptionFailed,
+        nothing,
+        transcription_generated
     );
     events.listen_at_dispatch(|event: Event<Classifying>| async move {
-        trace(|_, trace| trace.media_started(&event.invocation_id));
+        trace(|recorder, trace| {
+            trace.media_started(
+                recorder,
+                Call {
+                    invocation_id: event.invocation_id.clone(),
+                    kind: AiKind::Classification,
+                    provider: event.provider.clone(),
+                    model: event.model.clone(),
+                    details: questions(event.question_count),
+                },
+            );
+        });
     });
     events.listen_at_dispatch(|event: Event<Classified>| async move {
         trace(|recorder, trace| {
@@ -279,6 +383,7 @@ pub fn listen(events: &mut Dispatcher) {
                     model: event.model.clone(),
                     usage: usage(&event.usage),
                     error: None,
+                    details: questions(event.question_count),
                 },
             );
         });
