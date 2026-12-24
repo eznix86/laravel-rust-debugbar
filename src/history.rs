@@ -58,6 +58,13 @@ pub enum ActivityKind {
 }
 
 impl ActivityKind {
+    fn name(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|kind| kind.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn of_line(target: &str, message: &str) -> Option<Self> {
         match (target, message) {
             ("laravel::sms", "SMS sent") => Some(Self::Notification),
@@ -218,6 +225,25 @@ pub enum RecordKind {
     Job,
 }
 
+impl RecordKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Command => "command",
+            Self::Job => "job",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "request" => Some(Self::Request),
+            "command" => Some(Self::Command),
+            "job" => Some(Self::Job),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestRecord {
     pub id: u64,
@@ -271,6 +297,54 @@ pub struct RequestRecord {
 }
 
 impl RequestRecord {
+    fn forget(&mut self, collector: &str) {
+        match collector {
+            "queries" => {
+                self.queries_excluded += self.queries.len();
+                self.queries.clear();
+            }
+            "messages" => self.messages.clear(),
+            "timeline" => {
+                self.measures.clear();
+                self.phases.clear();
+            }
+            "headers" => {
+                self.request_headers.clear();
+                self.response_headers.clear();
+            }
+            "cookies" => self.cookies.clear(),
+            "session" => self.session = None,
+            "user" => self.user = None,
+            "body" => self.request_body = None,
+            "environment" => self.environment = None,
+            "memory" => {
+                self.memory_peak_bytes = None;
+                self.memory_request_peak_bytes = None;
+            }
+            "route" => self.forget_route(),
+            "inertia" => {
+                self.inertia_component = None;
+                self.inertia_props = None;
+                self.inertia_page_file = None;
+            }
+            "ai" => self.ai.clear(),
+            activity => self.activity.retain(|entry| entry.kind.name() != activity),
+        }
+    }
+
+    fn forget_route(&mut self) {
+        self.route = None;
+        self.handler = None;
+        self.handler_location = None;
+        self.middleware.clear();
+        for phase in &mut self.phases {
+            if phase.kind == PhaseKind::Handler {
+                phase.detail.clear();
+                phase.includes.clear();
+            }
+        }
+    }
+
     pub fn new(id: u64, kind: RecordKind, method: impl Into<String>, uri: impl Into<String>) -> Self {
         Self {
             id,
@@ -401,69 +475,9 @@ impl History {
     }
 
     fn strip(&self, record: &mut RequestRecord) {
-        let off = |collector: &str| self.disabled_collectors.iter().any(|disabled| disabled == collector);
-
-        if off("queries") {
-            record.queries_excluded += record.queries.len();
-            record.queries.clear();
+        for collector in &self.disabled_collectors {
+            record.forget(collector);
         }
-        if off("messages") {
-            record.messages.clear();
-        }
-        if off("timeline") {
-            record.measures.clear();
-            record.phases.clear();
-        }
-        if off("headers") {
-            record.request_headers.clear();
-            record.response_headers.clear();
-        }
-        if off("cookies") {
-            record.cookies.clear();
-        }
-        if off("session") {
-            record.session = None;
-        }
-        if off("user") {
-            record.user = None;
-        }
-        if off("body") {
-            record.request_body = None;
-        }
-        if off("environment") {
-            record.environment = None;
-        }
-        if off("memory") {
-            record.memory_peak_bytes = None;
-            record.memory_request_peak_bytes = None;
-        }
-        if off("route") {
-            record.route = None;
-            record.handler = None;
-            record.handler_location = None;
-            record.middleware.clear();
-            for phase in &mut record.phases {
-                if phase.kind == PhaseKind::Handler {
-                    phase.detail.clear();
-                    phase.includes.clear();
-                }
-            }
-        }
-        if off("inertia") {
-            record.inertia_component = None;
-            record.inertia_props = None;
-            record.inertia_page_file = None;
-        }
-        if off("ai") {
-            record.ai.clear();
-        }
-        record.activity.retain(|activity| {
-            let name = serde_json::to_value(activity.kind)
-                .ok()
-                .and_then(|kind| kind.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            !off(&name)
-        });
     }
 
     pub fn max_age_hours(mut self, hours: u64) -> Self {

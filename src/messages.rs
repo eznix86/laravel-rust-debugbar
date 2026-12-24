@@ -7,10 +7,11 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Span, Subscriber};
 use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Context, Layer};
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use crate::history::{Activity, ActivityKind, History, Message, RecordKind, RequestRecord};
 use crate::recorder::{Recorder, in_request, milliseconds};
+use crate::trace::Frame;
 
 const TRANSPORT_TARGETS: [&str; 8] = ["sqlx", "hyper", "reqwest", "h2", "rustls", "tower", "mio", "tokio"];
 
@@ -43,41 +44,17 @@ impl MessagesLayer {
         self.inactive = true;
         self
     }
-}
 
-struct SendStarted(Instant);
-
-struct SpanRecording {
-    app: Option<laravel::context::Context>,
-    recorder: Arc<Recorder>,
-    record: RequestRecord,
-    failed: bool,
-}
-
-impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLayer {
-    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
-        let metadata = attributes.metadata();
-        if matches!(
-            (metadata.target(), metadata.name()),
-            ("laravel::mail", "mail") | ("laravel::sms", "sms")
-        ) {
-            let mut fields = Fields::default();
-            attributes.record(&mut fields);
-            if matches!(fields.value("otel.name"), Some("mail.send" | "sms.send"))
-                && let Some(span) = context.span(id)
-            {
-                span.extensions_mut().insert(SendStarted(Instant::now()));
-            }
-            return;
-        }
-        #[cfg(feature = "ai")]
-        if metadata.target().starts_with("laravel::ai") {
-            crate::ai_trace::span_opened(attributes, id, &context, span_scope_recorder(id, &context));
-            return;
-        }
+    fn open_recording<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
+        &self,
+        attributes: &Attributes<'_>,
+        id: &Id,
+        context: &Context<'_, S>,
+    ) {
         let Some(history) = &self.history else {
             return;
         };
+        let metadata = attributes.metadata();
         let kind = match (metadata.target(), metadata.name()) {
             ("laravel::console", "command") => RecordKind::Command,
             ("laravel::queue", "job") => RecordKind::Job,
@@ -116,6 +93,35 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
                 failed: false,
             });
         }
+    }
+}
+
+struct SendStarted(Instant);
+
+struct SpanRecording {
+    app: Option<laravel::context::Context>,
+    recorder: Arc<Recorder>,
+    record: RequestRecord,
+    failed: bool,
+}
+
+impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLayer {
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        let metadata = attributes.metadata();
+        if matches!(
+            (metadata.target(), metadata.name()),
+            ("laravel::mail", "mail") | ("laravel::sms", "sms")
+        ) {
+            mark_send(attributes, id, &context);
+            return;
+        }
+        #[cfg(feature = "ai")]
+        if metadata.target().starts_with("laravel::ai") {
+            crate::ai_trace::span_opened(attributes, id, &context, span_scope_recorder(id, &context));
+            return;
+        }
+
+        self.open_recording(attributes, id, &context);
     }
 
     #[cfg(feature = "ai")]
@@ -180,13 +186,7 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
             Vec::new()
         };
 
-        let Some(recorder) = in_request().or_else(|| {
-            context.event_scope(event)?.find_map(|span| {
-                span.extensions()
-                    .get::<SpanRecording>()
-                    .map(|recording| recording.recorder.clone())
-            })
-        }) else {
+        let Some(recorder) = in_request().or_else(|| context.event_scope(event).and_then(recorder_in)) else {
             return;
         };
         let at = Instant::now();
@@ -219,30 +219,35 @@ impl<S: Subscriber + for<'lookup> LookupSpan<'lookup>> Layer<S> for MessagesLaye
                 .map(|started| milliseconds(at.saturating_duration_since(started)));
 
             match ActivityKind::of_line(target, &fields.message) {
-                Some(kind) => collected.activity.push(Activity {
-                    kind,
-                    duration_ms: fields.duration_ms().or(sending_ms),
-                    code: (kind == ActivityKind::Exceptions)
-                        .then(|| fields.value("location").and_then(crate::api::snippet))
-                        .flatten(),
-                    message: fields.message,
-                    fields: fields.rest,
-                    at_ms,
-                    trace,
-                    value: None,
-                }),
-                None => collected.messages.push(Message {
-                    level: event.metadata().level().to_string(),
-                    target: target.to_owned(),
-                    message: fields.message,
-                    fields: fields.rest,
-                    at_ms,
-                    location: event_location(event.metadata()),
-                    value: None,
-                }),
+                Some(kind) => collected
+                    .activity
+                    .push(fields.into_activity(kind, at_ms, sending_ms, trace)),
+                None => collected.messages.push(fields.into_message(event.metadata(), at_ms)),
             }
         });
     }
+}
+
+fn mark_send<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
+    attributes: &Attributes<'_>,
+    id: &Id,
+    context: &Context<'_, S>,
+) {
+    let mut fields = Fields::default();
+    attributes.record(&mut fields);
+    if matches!(fields.value("otel.name"), Some("mail.send" | "sms.send"))
+        && let Some(span) = context.span(id)
+    {
+        span.extensions_mut().insert(SendStarted(Instant::now()));
+    }
+}
+
+fn recorder_in<'a, S: LookupSpan<'a> + 'a>(scope: impl IntoIterator<Item = SpanRef<'a, S>>) -> Option<Arc<Recorder>> {
+    scope.into_iter().find_map(|span| {
+        span.extensions()
+            .get::<SpanRecording>()
+            .map(|recording| recording.recorder.clone())
+    })
 }
 
 #[cfg(feature = "ai")]
@@ -250,11 +255,7 @@ fn span_scope_recorder<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(
     id: &Id,
     context: &Context<'_, S>,
 ) -> Option<Arc<Recorder>> {
-    context.span(id)?.scope().find_map(|span| {
-        span.extensions()
-            .get::<SpanRecording>()
-            .map(|recording| recording.recorder.clone())
-    })
+    recorder_in(context.span(id)?.scope())
 }
 
 pub fn span_recorder() -> Option<Arc<Recorder>> {
@@ -264,11 +265,7 @@ pub fn span_recorder() -> Option<Arc<Recorder>> {
         let registry = dispatch.downcast_ref::<Registry>()?;
         let span = registry.span(&id)?;
 
-        span.scope().find_map(|span| {
-            span.extensions()
-                .get::<SpanRecording>()
-                .map(|recording| recording.recorder.clone())
-        })
+        recorder_in(span.scope())
     })
 }
 
@@ -332,6 +329,33 @@ impl Fields {
     fn take(&mut self, name: &str) -> Option<String> {
         let position = self.rest.iter().position(|(field, _)| field == name)?;
         Some(self.rest.remove(position).1)
+    }
+
+    fn into_activity(self, kind: ActivityKind, at_ms: f64, sending_ms: Option<f64>, trace: Vec<Frame>) -> Activity {
+        Activity {
+            kind,
+            duration_ms: self.duration_ms().or(sending_ms),
+            code: (kind == ActivityKind::Exceptions)
+                .then(|| self.value("location").and_then(crate::api::snippet))
+                .flatten(),
+            message: self.message,
+            fields: self.rest,
+            at_ms,
+            trace,
+            value: None,
+        }
+    }
+
+    fn into_message(self, metadata: &tracing::Metadata<'_>, at_ms: f64) -> Message {
+        Message {
+            level: metadata.level().to_string(),
+            target: metadata.target().to_owned(),
+            message: self.message,
+            fields: self.rest,
+            at_ms,
+            location: event_location(metadata),
+            value: None,
+        }
     }
 
     fn duration_ms(&self) -> Option<f64> {

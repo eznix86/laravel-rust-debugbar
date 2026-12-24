@@ -1,9 +1,11 @@
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::{Body, HttpBody, to_bytes};
 use axum::http::HeaderMap;
+use axum::http::response::Parts;
 use laravel::http::{HeaderValue, Middleware, Next, Request, Response, header};
 use laravel::session::Session;
 use laravel_http::view::RenderedView;
@@ -14,7 +16,7 @@ use crate::history::{
     ActivityKind, History, Phase, RecordKind, RequestRecord, now_ms, store_soon, warn_unstored, wildcard,
 };
 use crate::memory::{self, Measured, Usage};
-use crate::recorder::{Recorder, in_request, milliseconds};
+use crate::recorder::{Collected, Recorder, in_request, milliseconds};
 use crate::routing::MatchedRoute;
 use crate::streaming::OnEnd;
 
@@ -228,33 +230,94 @@ impl Middleware for CollectRequests {
             return Ok(next.run(request).await);
         }
 
-        let method = request.method().to_string();
-        let uri = request
-            .uri()
-            .path_and_query()
-            .map_or_else(|| request.path().to_owned(), ToString::to_string);
-        let request_headers = self.headers(request.headers());
-        let stacked = stacked_ids(request.header(header::COOKIE).unwrap_or_default());
-        let cookies = self.cookies(request.header(header::COOKIE).unwrap_or_default());
-        let ip = request.ip().to_string();
-        let time_ms = now_ms();
+        let incoming = self.read(&request);
         let (request, request_body) = self.body(request).await?;
-
         let recorder = Arc::new(Recorder::with_active(self.active));
         #[cfg(feature = "ai")]
         crate::ai_trace::follow(&recorder);
-        let usage = memory::installed().then(|| Arc::new(Usage::default()));
-        let running = recorder.clone().scope(next.run(request));
-        let response = match &usage {
-            Some(usage) => Measured::new(running, usage.clone()).await,
-            None => running.await,
-        };
+        let (response, usage) = run_measured(&recorder, next.run(request)).await;
         let duration_ms = milliseconds(recorder.elapsed());
         if !recorder.is_active() {
             return Ok(response);
         }
-        let mut route = MatchedRoute::current();
 
+        let finished = Finished {
+            recorder,
+            usage,
+            duration_ms,
+        };
+
+        self.record(incoming, request_body, finished, response).await
+    }
+}
+
+struct Incoming {
+    method: String,
+    uri: String,
+    headers: Vec<(String, String)>,
+    stacked: Vec<u64>,
+    cookies: Vec<(String, String)>,
+    ip: String,
+    time_ms: u64,
+}
+
+struct Finished {
+    recorder: Arc<Recorder>,
+    usage: Option<Arc<Usage>>,
+    duration_ms: f64,
+}
+
+struct Inertia {
+    component: Option<String>,
+    page_file: Option<String>,
+    props: Option<Value>,
+}
+
+async fn run_measured(
+    recorder: &Arc<Recorder>,
+    next: impl Future<Output = Response>,
+) -> (Response, Option<Arc<Usage>>) {
+    let usage = memory::installed().then(|| Arc::new(Usage::default()));
+    let running = recorder.clone().scope(next);
+    let response = match &usage {
+        Some(usage) => Measured::new(running, usage.clone()).await,
+        None => running.await,
+    };
+
+    (response, usage)
+}
+
+impl CollectRequests {
+    fn read(&self, request: &Request) -> Incoming {
+        let cookie_header = request.header(header::COOKIE).unwrap_or_default();
+
+        Incoming {
+            method: request.method().to_string(),
+            uri: request
+                .uri()
+                .path_and_query()
+                .map_or_else(|| request.path().to_owned(), ToString::to_string),
+            headers: self.headers(request.headers()),
+            stacked: stacked_ids(cookie_header),
+            cookies: self.cookies(cookie_header),
+            ip: request.ip().to_string(),
+            time_ms: now_ms(),
+        }
+    }
+
+    async fn record(
+        &self,
+        incoming: Incoming,
+        request_body: Option<Value>,
+        finished: Finished,
+        response: Response,
+    ) -> laravel::Result<Response> {
+        let Finished {
+            recorder,
+            usage,
+            duration_ms,
+        } = finished;
+        let mut route = MatchedRoute::current();
         let (mut parts, body) = response.into_http().into_parts();
         let kind = Kind::of(&parts.headers);
         let rendered = parts.extensions.get::<RenderedView>().cloned();
@@ -263,40 +326,11 @@ impl Middleware for CollectRequests {
         parts.headers.insert("x-debugbar-id", HeaderValue::from(id));
 
         let streamed = matches!(kind, Kind::Other) && body.size_hint().exact().is_none();
-        let (body, page) = match kind {
-            Kind::Other => (body, None),
-            Kind::Html | Kind::InertiaJson => {
-                let bytes = to_bytes(body, usize::MAX).await?;
-                let page = kind.inertia_page(&bytes);
-
-                if matches!(kind, Kind::Html) && self.settings.inject {
-                    parts.headers.remove(header::CONTENT_LENGTH);
-                    let html = inject(&String::from_utf8_lossy(&bytes), &self.boot(id, &stacked));
-                    (Body::from(html), page)
-                } else {
-                    (Body::from(bytes), page)
-                }
-            }
-        };
-        let inertia_component = page
-            .as_ref()
-            .and_then(|page| page.get("component")?.as_str().map(str::to_owned));
-        let inertia_page_file = inertia_component
-            .as_deref()
-            .and_then(|component| self.page_file(component));
-        let inertia_props = page
-            .filter(|_| self.settings.inertia_props)
-            .and_then(|mut page| page.get_mut("props").map(Value::take));
-
-        if parts.status.is_redirection() {
-            let ids: Vec<String> = stacked.iter().chain([&id]).map(u64::to_string).collect();
-            set_cookie(
-                &mut parts.headers,
-                &format!("{STACK_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax", ids.join(".")),
-            );
-        } else if !stacked.is_empty() && matches!(kind, Kind::Html) {
-            set_cookie(&mut parts.headers, &format!("{STACK_COOKIE}=; Path=/; Max-Age=0"));
-        }
+        let (body, page) = self
+            .read_page(kind, body, &mut parts.headers, id, &incoming.stacked)
+            .await?;
+        let inertia = self.inertia(page);
+        stack_redirects(&mut parts, kind, id, &incoming.stacked);
 
         let mut collected = recorder.take();
         if let Some(rendered) = rendered {
@@ -312,67 +346,142 @@ impl Middleware for CollectRequests {
         );
         route.middleware.retain(|name| name != marker);
         if self.settings.server_timing {
-            let database: f64 = collected
-                .queries
-                .iter()
-                .fold(0.0, |total, query| total + query.duration_ms);
-            let timing = format!("app;dur={duration_ms:.2}, db;dur={database:.2}");
-            if let Ok(value) = HeaderValue::from_str(&timing) {
-                parts.headers.insert("server-timing", value);
-            }
+            add_server_timing(&mut parts.headers, duration_ms, &collected);
         }
         if self.settings.clockwork {
-            parts.headers.insert("x-clockwork-id", HeaderValue::from(id));
-            parts
-                .headers
-                .insert("x-clockwork-version", HeaderValue::from_static("9"));
-            parts
-                .headers
-                .insert("x-clockwork-path", HeaderValue::from_static("/__clockwork/"));
+            add_clockwork(&mut parts.headers, id);
         }
 
         let record = RequestRecord {
-            time_ms,
+            time_ms: incoming.time_ms,
             status: parts.status.as_u16(),
             duration_ms,
-            ip: Some(ip),
+            ip: Some(incoming.ip),
             route: route.uri,
             handler: route.handler,
             handler_location: route.location,
             middleware: route.middleware,
-            request_headers,
+            request_headers: incoming.headers,
             response_headers,
-            inertia_component,
-            inertia_props,
-            inertia_page_file,
+            inertia_component: inertia.component,
+            inertia_props: inertia.props,
+            inertia_page_file: inertia.page_file,
             request_body,
-            cookies,
+            cookies: incoming.cookies,
             environment: Some(self.environment()),
             memory_peak_bytes: peak_memory(),
             memory_request_peak_bytes: usage.map(|usage| usage.peak()),
             phases,
-            ..RequestRecord::new(id, RecordKind::Request, method, uri)
+            ..RequestRecord::new(id, RecordKind::Request, incoming.method, incoming.uri)
         };
         let body = if streamed {
-            let history = self.history.clone();
-            let app = laravel::context::Context::current();
-            let mut record = record;
-            Body::new(OnEnd::new(body, move || {
-                record.duration_ms = milliseconds(recorder.elapsed());
-                record.ai = recorder.take_ai();
-                store_soon(app, history, record, collected);
-            }))
+            store_at_end(body, recorder, self.history.clone(), record, collected)
         } else {
-            let mut record = record;
-            record.ai = recorder.take_ai();
-            if let Err(error) = self.history.store(record, collected).await {
-                warn_unstored(&error);
-            }
-            body
+            self.store_now(body, &recorder, record, collected).await
         };
 
         Ok(Response::from_http(axum::http::Response::from_parts(parts, body)))
     }
+
+    async fn read_page(
+        &self,
+        kind: Kind,
+        body: Body,
+        headers: &mut HeaderMap,
+        id: u64,
+        stacked: &[u64],
+    ) -> laravel::Result<(Body, Option<Value>)> {
+        if matches!(kind, Kind::Other) {
+            return Ok((body, None));
+        }
+
+        let bytes = to_bytes(body, usize::MAX).await?;
+        let page = kind.inertia_page(&bytes);
+        if matches!(kind, Kind::Html) && self.settings.inject {
+            headers.remove(header::CONTENT_LENGTH);
+            let html = inject(&String::from_utf8_lossy(&bytes), &self.boot(id, stacked));
+
+            return Ok((Body::from(html), page));
+        }
+
+        Ok((Body::from(bytes), page))
+    }
+
+    fn inertia(&self, page: Option<Value>) -> Inertia {
+        let component = page
+            .as_ref()
+            .and_then(|page| page.get("component")?.as_str().map(str::to_owned));
+        let page_file = component.as_deref().and_then(|component| self.page_file(component));
+        let props = page
+            .filter(|_| self.settings.inertia_props)
+            .and_then(|mut page| page.get_mut("props").map(Value::take));
+
+        Inertia {
+            component,
+            page_file,
+            props,
+        }
+    }
+
+    async fn store_now(
+        &self,
+        body: Body,
+        recorder: &Recorder,
+        mut record: RequestRecord,
+        collected: Collected,
+    ) -> Body {
+        record.ai = recorder.take_ai();
+        if let Err(error) = self.history.store(record, collected).await {
+            warn_unstored(&error);
+        }
+
+        body
+    }
+}
+
+fn store_at_end(
+    body: Body,
+    recorder: Arc<Recorder>,
+    history: Arc<History>,
+    mut record: RequestRecord,
+    collected: Collected,
+) -> Body {
+    let app = laravel::context::Context::current();
+
+    Body::new(OnEnd::new(body, move || {
+        record.duration_ms = milliseconds(recorder.elapsed());
+        record.ai = recorder.take_ai();
+        store_soon(app, history, record, collected);
+    }))
+}
+
+fn stack_redirects(parts: &mut Parts, kind: Kind, id: u64, stacked: &[u64]) {
+    if parts.status.is_redirection() {
+        let ids: Vec<String> = stacked.iter().chain([&id]).map(u64::to_string).collect();
+        set_cookie(
+            &mut parts.headers,
+            &format!("{STACK_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax", ids.join(".")),
+        );
+    } else if !stacked.is_empty() && matches!(kind, Kind::Html) {
+        set_cookie(&mut parts.headers, &format!("{STACK_COOKIE}=; Path=/; Max-Age=0"));
+    }
+}
+
+fn add_server_timing(headers: &mut HeaderMap, duration_ms: f64, collected: &Collected) {
+    let database: f64 = collected
+        .queries
+        .iter()
+        .fold(0.0, |total, query| total + query.duration_ms);
+    let timing = format!("app;dur={duration_ms:.2}, db;dur={database:.2}");
+    if let Ok(value) = HeaderValue::from_str(&timing) {
+        headers.insert("server-timing", value);
+    }
+}
+
+fn add_clockwork(headers: &mut HeaderMap, id: u64) {
+    headers.insert("x-clockwork-id", HeaderValue::from(id));
+    headers.insert("x-clockwork-version", HeaderValue::from_static("9"));
+    headers.insert("x-clockwork-path", HeaderValue::from_static("/__clockwork/"));
 }
 
 pub struct MarkHandler;
