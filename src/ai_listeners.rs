@@ -38,6 +38,7 @@ fn usage(usage: &Usage) -> Option<AiUsage> {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         cached_tokens: usage.cache_read_input_tokens.unwrap_or_default(),
+        cache_write_tokens: usage.cache_write_input_tokens.unwrap_or_default(),
         reasoning_tokens: usage.reasoning_tokens.unwrap_or_default(),
     };
     (usage != AiUsage::default()).then_some(usage)
@@ -103,7 +104,7 @@ fn nothing<T>(_: &T) -> Option<AiDetails> {
     None
 }
 
-fn configured_keys() -> Vec<String> {
+pub(crate) fn configured_keys() -> Vec<String> {
     let config = laravel::config();
     config
         .section::<Ai>()
@@ -123,8 +124,8 @@ fn configured_keys() -> Vec<String> {
         .collect()
 }
 
-fn scrub(error: &str, keys: &[String]) -> String {
-    let mut clean = error.to_owned();
+pub(crate) fn mask_secrets(text: &str, keys: &[String]) -> String {
+    let mut clean = text.to_owned();
     for key in keys.iter().filter(|key| key.len() >= 4) {
         clean = clean.replace(key.as_str(), MASK);
     }
@@ -163,10 +164,18 @@ fn scrub(error: &str, keys: &[String]) -> String {
         }
     }
 
-    match masked.char_indices().nth(LONGEST_ERROR) {
-        Some((end, _)) => format!("{}…", &masked[..end]),
-        None => masked,
+    masked
+}
+
+pub(crate) fn cut(text: String, longest: usize) -> String {
+    match text.char_indices().nth(longest) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
     }
+}
+
+fn scrub(error: &str, keys: &[String]) -> String {
+    cut(mask_secrets(error, keys), LONGEST_ERROR)
 }
 
 fn clean(error: &str) -> String {

@@ -32,6 +32,27 @@ const MASKED_FIELDS: [&str; 6] = [
     "api_key",
 ];
 
+pub(crate) fn mask_keys(value: Value, settings: &DebugbarConfig) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| {
+                    let masked =
+                        MASKED_FIELDS.iter().any(|field| field.eq_ignore_ascii_case(&key)) || settings.is_masked(&key);
+                    let value = if masked {
+                        Value::String(MASK.to_owned())
+                    } else {
+                        mask_keys(value, settings)
+                    };
+                    (key, value)
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.into_iter().map(|value| mask_keys(value, settings)).collect()),
+        value => value,
+    }
+}
+
 pub struct CollectRequests {
     history: Arc<History>,
     settings: Arc<DebugbarConfig>,
@@ -149,24 +170,7 @@ impl CollectRequests {
     }
 
     fn mask(&self, value: Value) -> Value {
-        match value {
-            Value::Object(map) => Value::Object(
-                map.into_iter()
-                    .map(|(key, value)| {
-                        let masked = MASKED_FIELDS.iter().any(|field| field.eq_ignore_ascii_case(&key))
-                            || self.settings.is_masked(&key);
-                        let value = if masked {
-                            Value::String(MASK.to_owned())
-                        } else {
-                            self.mask(value)
-                        };
-                        (key, value)
-                    })
-                    .collect(),
-            ),
-            Value::Array(values) => Value::Array(values.into_iter().map(|value| self.mask(value)).collect()),
-            value => value,
-        }
+        mask_keys(value, &self.settings)
     }
 
     fn cookies(&self, header: &str) -> Vec<(String, String)> {
