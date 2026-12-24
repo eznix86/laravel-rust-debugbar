@@ -211,9 +211,7 @@ mod tests {
 
     use super::{app_frames, short_path, short_type_name};
 
-    #[test]
-    fn the_backtrace_keeps_the_application_frames_up_to_the_limit_without_excluded_paths() {
-        let backtrace = "   0: std::backtrace::Backtrace::force_capture
+    const BACKTRACE: &str = "   0: std::backtrace::Backtrace::force_capture
              at /rustc/abc/library/std/src/backtrace.rs:312:13
    1: laravel_rust_debugbar::queries::record
              at /Users/me/laravel-rust-debugbar/src/queries.rs:38:21
@@ -224,21 +222,34 @@ mod tests {
    4: app::main
              at ./src/main.rs:5:1";
 
-        let root = Path::new("/Users/me/app");
+    #[test]
+    fn the_backtrace_keeps_the_application_frames() {
+        let frames = app_frames(BACKTRACE, Path::new("/Users/me/app"), &[], 5);
 
-        assert_eq!(
-            app_frames(backtrace, root, &[], 5),
-            ["src/http/handlers/debugbar_demo.rs:22", "src/main.rs:5"]
-        );
-        assert_eq!(
-            app_frames(backtrace, root, &[], 1),
-            ["src/http/handlers/debugbar_demo.rs:22"]
-        );
-        assert_eq!(
-            app_frames(backtrace, root, &["src/http".to_owned()], 5),
-            ["src/main.rs:5"]
-        );
-        assert!(app_frames("at /rustc/x.rs:1:1", root, &[], 5).is_empty());
+        assert_eq!(frames, ["src/http/handlers/debugbar_demo.rs:22", "src/main.rs:5"]);
+    }
+
+    #[test]
+    fn the_backtrace_stops_at_the_frame_limit() {
+        let frames = app_frames(BACKTRACE, Path::new("/Users/me/app"), &[], 1);
+
+        assert_eq!(frames, ["src/http/handlers/debugbar_demo.rs:22"]);
+    }
+
+    #[test]
+    fn the_backtrace_leaves_out_the_excluded_paths() {
+        let excluded = ["src/http".to_owned()];
+
+        let frames = app_frames(BACKTRACE, Path::new("/Users/me/app"), &excluded, 5);
+
+        assert_eq!(frames, ["src/main.rs:5"]);
+    }
+
+    #[test]
+    fn a_backtrace_without_application_frames_is_empty() {
+        let frames = app_frames("at /rustc/x.rs:1:1", Path::new("/Users/me/app"), &[], 5);
+
+        assert!(frames.is_empty());
     }
 
     #[test]

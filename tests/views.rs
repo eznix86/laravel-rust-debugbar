@@ -50,6 +50,12 @@ async fn inertia_root() -> impl IntoResponse {
     view("t::inertia", data! { page => json!({ "component": "Users/Show" }) })
 }
 
+async fn mixed() -> laravel::Result<impl IntoResponse> {
+    let partial = view("t::partial", data! {}).render()?;
+
+    Ok(view("u::page", data! { title => "Hello" }).with_html("partial", partial))
+}
+
 async fn json_only() -> Json<serde_json::Value> {
     Json(json!({ "ok": true }))
 }
@@ -115,10 +121,10 @@ async fn sensitive_names_are_masked_at_every_depth_of_the_view_data() {
     let value = &views(&record)[0]["value"];
 
     assert_eq!(value["user"]["name"], "Taylor");
-    assert_ne!(value["user"]["password"], "hunter2");
-    assert_ne!(value["user"]["profile"]["api_key"], "abc");
+    assert_eq!(value["user"]["password"], "••••••");
+    assert_eq!(value["user"]["profile"]["api_key"], "••••••");
     assert_eq!(value["user"]["devices"][0]["name"], "Phone");
-    assert_ne!(value["user"]["devices"][0]["password"], "hunter3");
+    assert_eq!(value["user"]["devices"][0]["password"], "••••••");
     assert!(!value.to_string().contains("hunter2"));
 }
 
@@ -160,8 +166,7 @@ async fn data_above_the_body_limit_is_not_stored_and_the_response_still_works() 
     let app = app();
 
     let response = app.get("/too-big").await;
-    let id = response.header("x-debugbar-id").unwrap().to_owned();
-    let record: Value = app.get(format!("/_debugbar/requests/{id}")).await.json();
+    let record = record_from(&app, &response).await;
 
     assert_eq!(response.status(), 200);
     let entries = views(&record);
@@ -199,26 +204,31 @@ async fn a_json_response_has_no_view_entry() {
 
     let record = record_of(&app, "/json-only").await;
 
-    assert!(views(&record).is_empty());
+    assert_eq!(record["status"], 200);
+    assert_eq!(record["activity"], json!([]));
 }
 
 #[laravel::test]
-async fn an_excluded_view_stays_out_even_with_data() {
+async fn an_excluded_view_stays_out_and_the_others_stay_in() {
     let _logging = logging(MessagesLayer::default().excluding_views(&["t::".to_owned()]));
     let app = configure()
         .with_views(|views, _| {
             views.engine("html", Plain).namespace("t", "tests/fixtures/views");
+            views.namespace("u", "tests/fixtures/views");
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
-                route.get("/with-data", with_data);
+                route.get("/mixed", mixed);
             });
         })
         .create();
 
-    let record = record_of(&app, "/with-data").await;
+    let record = record_of(&app, "/mixed").await;
+    let entries = views(&record);
 
-    assert!(views(&record).is_empty());
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(entries[0]["fields"].to_string().contains("u::page"));
+    assert_eq!(entries[0]["value"]["title"], "Hello");
 }
 
 #[laravel::test]

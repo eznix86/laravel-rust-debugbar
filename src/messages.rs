@@ -358,8 +358,16 @@ mod tests {
 
     use super::MessagesLayer;
     use crate::history::ActivityKind;
-    use crate::recorder::Recorder;
+    use crate::recorder::{Collected, Recorder};
     use crate::trace::Frame;
+
+    async fn record_events(layer: MessagesLayer, events: impl std::future::Future<Output = ()>) -> Collected {
+        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+        let recorder = Arc::new(Recorder::with_active(true));
+        recorder.clone().scope(events).await;
+
+        recorder.take()
+    }
 
     #[tokio::test]
     async fn a_log_event_inside_a_request_is_recorded_with_its_level_message_and_fields() {
@@ -381,22 +389,16 @@ mod tests {
 
     #[tokio::test]
     async fn framework_lines_become_activity_of_their_kind_and_sqlx_lines_are_dropped() {
-        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
-        let recorder = Arc::new(Recorder::with_active(true));
+        let collected = record_events(MessagesLayer::default(), async {
+            tracing::debug!(target: "laravel::cache", store = "redis", key = "user:7", duration_ms = 1.5, "Cache hit");
+            tracing::debug!(target: "laravel::view", view = "app", duration_ms = 0.25, "View rendered");
+            tracing::debug!(target: "laravel::mail", mailer = "log", "Mail sent");
+            tracing::debug!(target: "sqlx::query", "select 1");
+            tracing::debug!(target: "hyper_util::client::legacy::pool", "reuse idle connection");
+            tracing::trace!(target: "app::orders", "too fine-grained");
+        })
+        .await;
 
-        recorder
-            .clone()
-            .scope(async {
-                tracing::debug!(target: "laravel::cache", store = "redis", key = "user:7", duration_ms = 1.5, "Cache hit");
-                tracing::debug!(target: "laravel::view", view = "app", duration_ms = 0.25, "View rendered");
-                tracing::debug!(target: "laravel::mail", mailer = "log", "Mail sent");
-                tracing::debug!(target: "sqlx::query", "select 1");
-                tracing::debug!(target: "hyper_util::client::legacy::pool", "reuse idle connection");
-                tracing::trace!(target: "app::orders", "too fine-grained");
-            })
-            .await;
-
-        let collected = recorder.take();
         let kinds: Vec<_> = collected.activity.iter().map(|activity| activity.kind).collect();
         assert_eq!(kinds, [ActivityKind::Cache, ActivityKind::Views, ActivityKind::Mail]);
         assert_eq!(collected.activity[0].message, "Cache hit");
@@ -410,67 +412,62 @@ mod tests {
         assert!(collected.messages.is_empty());
     }
 
-    #[tokio::test]
-    async fn a_sent_line_takes_its_duration_from_the_send_span_and_has_none_without_one() {
-        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
-        let recorder = Arc::new(Recorder::with_active(true));
-        let slowly = |name: &'static str| {
+    async fn mail_line_inside_a_span_named(name: &'static str) -> Collected {
+        record_events(MessagesLayer::default(), async move {
             let span = tracing::debug_span!(target: "laravel::mail", "mail", otel.name = name);
             span.in_scope(|| {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 tracing::debug!(target: "laravel::mail", mailer = "log", "Mail sent");
             });
-        };
+        })
+        .await
+    }
 
-        recorder
-            .clone()
-            .scope(async {
-                slowly("mail.render");
-                slowly("mail.send");
-            })
-            .await;
+    #[tokio::test]
+    async fn a_sent_line_takes_its_duration_from_the_send_span() {
+        let collected = mail_line_inside_a_span_named("mail.send").await;
 
-        let activity = recorder.take().activity;
-        assert_eq!(activity[0].duration_ms, None);
-        assert!(activity[1].duration_ms.is_some_and(|duration| duration >= 20.0));
+        assert!(
+            collected.activity[0]
+                .duration_ms
+                .is_some_and(|duration| duration >= 20.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sent_line_has_no_duration_inside_another_span() {
+        let collected = mail_line_inside_a_span_named("mail.render").await;
+
+        assert_eq!(collected.activity[0].duration_ms, None);
     }
 
     #[tokio::test]
     async fn a_reported_error_keeps_the_frames_its_reporter_resolved() {
-        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
-        let recorder = Arc::new(Recorder::with_active(true));
         let frame = Frame {
             function: "app::orders::show".to_owned(),
             location: "src/orders.rs:12".to_owned(),
         };
 
-        recorder
-            .clone()
-            .scope(async {
-                crate::trace::remember(vec![frame.clone()]);
-                tracing::error!(target: "laravel::errors", "Order not found");
-                tracing::error!(target: "laravel::errors", "Order gone");
-            })
-            .await;
+        let activity = record_events(MessagesLayer::default(), async {
+            crate::trace::remember(vec![frame.clone()]);
+            tracing::error!(target: "laravel::errors", "Order not found");
+            tracing::error!(target: "laravel::errors", "Order gone");
+        })
+        .await
+        .activity;
 
-        let activity = recorder.take().activity;
         assert_eq!(activity[0].trace, [frame]);
         assert!(activity[1].trace.is_empty());
     }
 
     #[tokio::test]
     async fn a_reported_error_becomes_an_exception() {
-        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(MessagesLayer::default()));
-        let recorder = Arc::new(Recorder::with_active(true));
+        let activity = record_events(MessagesLayer::default(), async {
+            tracing::error!(target: "laravel::errors", r#type = "app::OrderMissing", location = "src/orders.rs:12", "Order not found");
+        })
+        .await
+        .activity;
 
-        recorder
-            .clone()
-            .scope(async {
-                tracing::error!(target: "laravel::errors", r#type = "app::OrderMissing", location = "src/orders.rs:12", "Order not found");
-            })
-            .await;
-
-        let activity = recorder.take().activity;
         assert_eq!(activity[0].kind, ActivityKind::Exceptions);
         assert_eq!(activity[0].message, "Order not found");
         assert!(
@@ -562,18 +559,14 @@ mod tests {
     #[tokio::test]
     async fn excluded_views_are_not_recorded() {
         let layer = MessagesLayer::default().excluding_views(&["vendor.".to_owned()]);
-        let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
-        let recorder = Arc::new(Recorder::with_active(true));
 
-        recorder
-            .clone()
-            .scope(async {
-                tracing::debug!(target: "laravel::view", view = "vendor.mail", duration_ms = 1.0, "View rendered");
-                tracing::debug!(target: "laravel::view", view = "welcome", duration_ms = 1.0, "View rendered");
-            })
-            .await;
+        let activity = record_events(layer, async {
+            tracing::debug!(target: "laravel::view", view = "vendor.mail", duration_ms = 1.0, "View rendered");
+            tracing::debug!(target: "laravel::view", view = "welcome", duration_ms = 1.0, "View rendered");
+        })
+        .await
+        .activity;
 
-        let activity = recorder.take().activity;
         assert_eq!(activity.len(), 1);
         assert!(activity[0].fields.contains(&("view".to_owned(), "welcome".to_owned())));
     }

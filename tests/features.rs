@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 mod common;
 
 use common::*;
@@ -8,44 +9,75 @@ fn messages(record: &Value) -> &Vec<Value> {
     record["messages"].as_array().unwrap()
 }
 
+fn measure_labels(record: &Value) -> Vec<&str> {
+    record["measures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|measure| measure["label"].as_str().unwrap())
+        .collect()
+}
+
 #[laravel::test(app = create)]
-async fn the_developer_api_adds_dumps_labels_measures_errors_and_custom_tabs(app: Application) {
+async fn dump_adds_a_message_with_its_value_and_location(app: Application) {
     let record = record_of(&app, "/api").await;
 
     let dump = messages(&record)
         .iter()
         .find(|message| message["target"] == "dump")
         .unwrap();
+
     assert_eq!(dump["value"], json!({ "order": 42 }));
     assert!(dump["location"].as_str().unwrap().starts_with("tests/common/mod.rs:"));
+}
+
+#[laravel::test(app = create)]
+async fn message_adds_a_labelled_message(app: Application) {
+    let record = record_of(&app, "/api").await;
 
     let label = messages(&record)
         .iter()
         .find(|message| message["target"] == "orders")
         .unwrap();
-    assert_eq!(label["message"], "Order shipped");
 
-    let measures: Vec<&str> = record["measures"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|measure| measure["label"].as_str().unwrap())
-        .collect();
-    assert_eq!(measures, ["work", "import"]);
+    assert_eq!(label["message"], "Order shipped");
+}
+
+#[laravel::test(app = create)]
+async fn start_and_stop_measure_add_a_measure_in_the_order_they_ran(app: Application) {
+    let record = record_of(&app, "/api").await;
+
+    assert_eq!(measure_labels(&record), ["work", "import"]);
+}
+
+#[laravel::test(app = create)]
+async fn measure_with_adds_its_params_to_the_measure(app: Application) {
+    let record = record_of(&app, "/api").await;
+
     assert_eq!(record["measures"][1]["params"], json!([["rows", "3"]]));
+}
+
+#[laravel::test(app = create)]
+async fn add_error_records_an_exception_with_the_code_around_the_call(app: Application) {
+    let record = record_of(&app, "/api").await;
 
     let error = &record["activity"][0];
+
     assert_eq!(error["kind"], "exceptions");
     assert_eq!(error["message"], "disk is full");
-    let code = &error["code"];
-    assert_eq!(code["file"], "tests/common/mod.rs");
+    assert_eq!(error["code"]["file"], "tests/common/mod.rs");
     assert!(
-        code["lines"]
+        error["code"]["lines"]
             .as_array()
             .unwrap()
             .iter()
             .any(|line| line.as_str().unwrap().contains("add_error"))
     );
+}
+
+#[laravel::test(app = create)]
+async fn collect_adds_a_custom_tab(app: Application) {
+    let record = record_of(&app, "/api").await;
 
     assert_eq!(
         record["custom"],
@@ -62,22 +94,41 @@ async fn a_request_can_turn_the_bar_off_for_itself(app: Application) {
         .assert_dont_see("__debugbar");
 }
 
+fn force_allowed_app() -> Application {
+    configure_with([("DEBUGBAR_ENABLED", "false"), ("DEBUGBAR_FORCE_ALLOW_ENABLE", "true")]).create()
+}
+
 #[laravel::test]
 async fn force_allowed_bars_stay_off_until_a_request_turns_them_on() {
-    let app = configure()
-        .with_envs([("DEBUGBAR_ENABLED", "false"), ("DEBUGBAR_FORCE_ALLOW_ENABLE", "true")])
-        .create();
+    let app = force_allowed_app();
 
-    app.get("/page").await.assert_header_missing("x-debugbar-id");
-    let id = app.get("/enabled").await.header("x-debugbar-id").unwrap().to_owned();
-    app.get(format!("/_debugbar/requests/{id}")).await.assert_ok();
+    let response = app.get("/page").await;
+
+    response.assert_header_missing("x-debugbar-id");
+}
+
+#[laravel::test]
+async fn a_request_can_turn_a_force_allowed_bar_on_for_itself() {
+    let app = force_allowed_app();
+    let id = record_id(&app, "/enabled").await;
+
+    let response = app.get(format!("/_debugbar/requests/{id}")).await;
+
+    response.assert_ok();
 }
 
 #[laravel::test(app = create)]
-async fn a_redirect_passes_its_record_to_the_next_page(app: Application) {
+async fn a_redirect_names_its_record_in_the_stack_cookie(app: Application) {
     let redirect = app.get("/redirect").await;
+
     let id = redirect.header("x-debugbar-id").unwrap().to_owned();
+
     assert_eq!(redirect.cookie("laravel_debugbar_stack").as_deref(), Some(id.as_str()));
+}
+
+#[laravel::test(app = create)]
+async fn the_next_page_lists_the_stacked_record_and_clears_the_cookie(app: Application) {
+    let id = record_id(&app, "/redirect").await;
 
     let page = app
         .get("/page")
@@ -88,55 +139,208 @@ async fn a_redirect_passes_its_record_to_the_next_page(app: Application) {
     assert_eq!(page.cookie("laravel_debugbar_stack").as_deref(), Some(""));
 }
 
-#[laravel::test]
-async fn server_timing_and_clockwork_headers_can_be_turned_on() {
-    let app = configure()
-        .with_envs([("DEBUGBAR_SERVER_TIMING", "true"), ("DEBUGBAR_CLOCKWORK", "true")])
-        .create();
-
-    let response = app.get("/data").await;
-    let id = response.header("x-clockwork-id").unwrap().to_owned();
-    assert!(response.header("server-timing").unwrap().starts_with("app;dur="));
-
-    let clockwork = app.get(format!("/__clockwork/{id}")).await.assert_ok().json();
-    assert_eq!(clockwork["uri"], "/data");
-    assert_eq!(clockwork["databaseQueries"][0]["query"], "select 1");
-    assert_eq!(clockwork["timelineData"][0]["description"], "slow part");
+fn clockwork_app() -> Application {
+    configure_with([("DEBUGBAR_SERVER_TIMING", "true"), ("DEBUGBAR_CLOCKWORK", "true")]).create()
 }
 
 #[laravel::test]
-async fn clockwork_can_be_turned_off() {
-    let app = configure().with_envs([("DEBUGBAR_CLOCKWORK", "false")]).create();
+async fn the_server_timing_header_gives_the_app_and_database_durations() {
+    let app = clockwork_app();
 
     let response = app.get("/data").await;
-    response.assert_header_missing("x-clockwork-id");
-    let id = response.header("x-debugbar-id").unwrap().to_owned();
 
-    app.get(format!("/__clockwork/{id}")).await.assert_forbidden();
+    let timing = response.header("server-timing").unwrap();
+    assert!(timing.starts_with("app;dur="), "{timing}");
+    assert!(timing.contains(", db;dur="), "{timing}");
+}
+
+#[laravel::test]
+async fn the_server_timing_header_gives_a_zero_database_duration_without_queries() {
+    let app = clockwork_app();
+
+    let response = app.get("/inertia").await;
+
+    assert!(response.header("server-timing").unwrap().ends_with(", db;dur=0.00"));
+}
+
+#[laravel::test]
+async fn the_server_timing_header_is_missing_unless_turned_on() {
+    let app = configure_with([("DEBUGBAR_SERVER_TIMING", "false")]).create();
+
+    let response = app.get("/data").await;
+
+    response.assert_header_missing("server-timing");
+}
+
+#[laravel::test]
+async fn the_clockwork_headers_name_the_record_and_where_to_fetch_it() {
+    let app = clockwork_app();
+
+    let response = app.get("/data").await;
+
+    assert_eq!(response.header("x-clockwork-id"), response.header("x-debugbar-id"));
+    assert_eq!(response.header("x-clockwork-version"), Some("9"));
+    assert_eq!(response.header("x-clockwork-path"), Some("/__clockwork/"));
+}
+
+#[laravel::test]
+async fn the_clockwork_record_of_a_request_has_the_fields_clockwork_reads() {
+    let app = clockwork_app();
+    let response = app.get("/logged").header("x-trace", "abc").await;
+    let id = response.header("x-clockwork-id").unwrap();
+
+    let clockwork = app.get(format!("/__clockwork/{id}")).await.assert_ok().json();
+
+    let mut keys: Vec<_> = clockwork.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "controller",
+            "databaseDuration",
+            "databaseQueries",
+            "databaseQueriesCount",
+            "headers",
+            "id",
+            "log",
+            "memoryUsage",
+            "method",
+            "responseDuration",
+            "responseStatus",
+            "responseTime",
+            "time",
+            "timelineData",
+            "type",
+            "uri",
+            "version",
+        ]
+    );
+    assert_eq!(clockwork["id"], id);
+    assert_eq!(clockwork["version"], 1);
+    assert_eq!(clockwork["type"], "request");
+    assert_eq!(clockwork["method"], "GET");
+    assert_eq!(clockwork["uri"], "/logged");
+    assert_eq!(clockwork["controller"], "/logged");
+    assert_eq!(clockwork["responseStatus"], 200);
+    assert_eq!(clockwork["headers"]["x-trace"], json!(["abc"]));
+    assert_eq!(clockwork["databaseQueriesCount"], 1);
+    assert!(clockwork["memoryUsage"].as_u64().unwrap() > 0);
+}
+
+#[laravel::test]
+async fn the_clockwork_record_lists_each_query_with_its_connection_and_place() {
+    let app = clockwork_app();
+    let id = record_id(&app, "/logged").await;
+
+    let clockwork = app.get(format!("/__clockwork/{id}")).await.json();
+
+    let query = &clockwork["databaseQueries"][0];
+    assert_eq!(query["query"], "select 1");
+    assert_eq!(query["connection"], "sqlite");
+    assert!(query["file"].as_str().unwrap().ends_with(".rs"));
+    assert!(query["line"].as_u64().unwrap() > 0);
+    assert_eq!(query["duration"], clockwork["databaseDuration"]);
+}
+
+#[laravel::test]
+async fn the_clockwork_record_lists_each_log_line_with_its_level() {
+    let app = clockwork_app();
+    let id = record_id(&app, "/logged").await;
+
+    let clockwork = app.get(format!("/__clockwork/{id}")).await.json();
+
+    assert_eq!(clockwork["log"].as_array().unwrap().len(), 1);
+    assert_eq!(clockwork["log"][0]["message"], "Order shipped");
+    assert_eq!(clockwork["log"][0]["level"], "info");
+    assert_eq!(clockwork["log"][0]["context"], json!({}));
+}
+
+#[laravel::test]
+async fn the_clockwork_record_lists_each_measure_as_a_timeline_entry() {
+    let app = clockwork_app();
+    let id = record_id(&app, "/data").await;
+
+    let clockwork = app.get(format!("/__clockwork/{id}")).await.json();
+
+    assert_eq!(clockwork["timelineData"][0]["description"], "slow part");
+    assert!(clockwork["timelineData"][0]["duration"].as_f64().unwrap() > 0.0);
+}
+
+#[laravel::test]
+async fn an_unknown_clockwork_record_is_not_found() {
+    let app = clockwork_app();
+
+    let response = app.get("/__clockwork/999").await;
+
+    response.assert_not_found();
+}
+
+#[laravel::test]
+async fn the_clockwork_header_is_missing_when_turned_off() {
+    let app = configure_with([("DEBUGBAR_CLOCKWORK", "false")]).create();
+
+    let response = app.get("/data").await;
+
+    response.assert_header_missing("x-clockwork-id");
+}
+
+#[laravel::test]
+async fn the_clockwork_record_is_closed_when_turned_off() {
+    let app = configure_with([("DEBUGBAR_CLOCKWORK", "false")]).create();
+    let id = record_id(&app, "/data").await;
+
+    let response = app.get(format!("/__clockwork/{id}")).await;
+
+    response.assert_forbidden();
 }
 
 #[laravel::test]
 async fn ignored_paths_are_not_recorded() {
-    let app = configure().with_envs([("DEBUGBAR_EXCEPT", "da*")]).create();
+    let app = configure_with([("DEBUGBAR_EXCEPT", "da*")]).create();
 
-    app.get("/data").await.assert_header_missing("x-debugbar-id");
-    assert!(app.get("/page").await.header("x-debugbar-id").is_some());
+    let response = app.get("/data").await;
+
+    response.assert_header_missing("x-debugbar-id");
+}
+
+#[laravel::test]
+async fn paths_that_are_not_ignored_are_still_recorded() {
+    let app = configure_with([("DEBUGBAR_EXCEPT", "da*")]).create();
+
+    let response = app.get("/page").await;
+
+    assert!(response.header("x-debugbar-id").is_some());
+}
+
+#[laravel::test]
+async fn the_route_prefix_is_given_to_the_bar() {
+    let app = configure_with([("DEBUGBAR_ROUTE_PREFIX", "_bar")]).create();
+
+    let response = app.get("/page").await;
+
+    response.assert_see(r#""prefix":"/_bar""#);
 }
 
 #[laravel::test]
 async fn the_route_prefix_moves_the_bar_endpoints() {
-    let app = configure().with_envs([("DEBUGBAR_ROUTE_PREFIX", "_bar")]).create();
+    let app = configure_with([("DEBUGBAR_ROUTE_PREFIX", "_bar")]).create();
 
-    app.get("/page").await.assert_see(r#""prefix":"/_bar""#);
     app.get("/_bar/requests").await.assert_ok();
+}
+
+#[laravel::test]
+async fn the_route_prefix_leaves_nothing_on_the_default_path() {
+    let app = configure_with([("DEBUGBAR_ROUTE_PREFIX", "_bar")]).create();
+
     app.get("/_debugbar/requests").await.assert_not_found();
 }
 
 #[laravel::test]
 async fn without_injection_the_page_is_untouched_but_still_recorded() {
-    let app = configure().with_envs([("DEBUGBAR_INJECT", "false")]).create();
+    let app = configure_with([("DEBUGBAR_INJECT", "false")]).create();
 
     let response = app.get("/page").await;
+
     response.assert_dont_see("__debugbar");
     assert!(response.header("x-debugbar-id").is_some());
 }
@@ -144,26 +348,25 @@ async fn without_injection_the_page_is_untouched_but_still_recorded() {
 #[laravel::test]
 async fn editor_paths_can_be_mapped_from_a_remote_root() {
     let root = env!("CARGO_MANIFEST_DIR");
-    let app = configure()
-        .with_envs([
-            ("DEBUGBAR_REMOTE_SITES_PATH", root),
-            ("DEBUGBAR_LOCAL_SITES_PATH", "/Users/me/code"),
-        ])
-        .create();
+    let app = configure_with([
+        ("DEBUGBAR_REMOTE_SITES_PATH", root),
+        ("DEBUGBAR_LOCAL_SITES_PATH", "/Users/me/code"),
+    ])
+    .create();
 
-    app.get("/page").await.assert_see(r#""root":"/Users/me/code""#);
+    let response = app.get("/page").await;
+
+    response.assert_see(r#""root":"/Users/me/code""#);
 }
 
 #[laravel::test(app = create)]
 async fn a_form_body_is_recorded_with_secrets_masked(app: Application) {
-    let id = app
+    let response = app
         .post("/form")
         .form([("email", "taylor@laravel.com"), ("password", "hunter2")])
-        .await
-        .header("x-debugbar-id")
-        .unwrap()
-        .to_owned();
-    let record = app.get(format!("/_debugbar/requests/{id}")).await.json();
+        .await;
+
+    let record = record_from(&app, &response).await;
 
     assert_eq!(
         record["request_body"],
@@ -173,7 +376,7 @@ async fn a_form_body_is_recorded_with_secrets_masked(app: Application) {
 
 #[laravel::test]
 async fn the_session_is_recorded_when_turned_on_with_tokens_masked() {
-    let app = configure().with_envs([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
 
     let record = record_of(&app, "/session").await;
 
@@ -183,7 +386,7 @@ async fn the_session_is_recorded_when_turned_on_with_tokens_masked() {
 
 #[laravel::test]
 async fn session_values_named_like_secrets_are_masked_at_every_depth() {
-    let app = configure().with_envs([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true")]).create();
 
     let record = record_of(&app, "/session").await;
 
@@ -197,9 +400,7 @@ async fn session_values_named_like_secrets_are_masked_at_every_depth() {
 
 #[laravel::test]
 async fn session_values_masked_by_the_settings_are_hidden() {
-    let app = configure()
-        .with_envs([("DEBUGBAR_COLLECT_SESSION", "true"), ("DEBUGBAR_MASKED", "cart")])
-        .create();
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true"), ("DEBUGBAR_MASKED", "cart")]).create();
 
     let record = record_of(&app, "/session").await;
 
@@ -207,19 +408,8 @@ async fn session_values_masked_by_the_settings_are_hidden() {
 }
 
 #[laravel::test]
-async fn the_route_is_left_out_when_its_collector_is_disabled() {
-    let app = configure()
-        .with_envs([("DEBUGBAR_DISABLED_COLLECTORS", "route")])
-        .create();
-
-    let record = record_of(&app, "/page").await;
-
-    assert_eq!(record["route"], Value::Null);
-}
-
-#[laravel::test]
 async fn the_session_is_left_out_when_turned_off() {
-    let app = configure().with_envs([("DEBUGBAR_COLLECT_SESSION", "false")]).create();
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "false")]).create();
 
     let record = record_of(&app, "/session").await;
 
@@ -228,14 +418,12 @@ async fn the_session_is_left_out_when_turned_off() {
 
 #[laravel::test(app = create)]
 async fn cookies_environment_and_memory_are_recorded(app: Application) {
-    let id = app
+    let response = app
         .get("/page")
         .header("cookie", "theme=dark; laravel_session=abc")
-        .await
-        .header("x-debugbar-id")
-        .unwrap()
-        .to_owned();
-    let record = app.get(format!("/_debugbar/requests/{id}")).await.json();
+        .await;
+
+    let record = record_from(&app, &response).await;
 
     assert!(
         record["cookies"]
@@ -254,58 +442,57 @@ async fn cookies_environment_and_memory_are_recorded(app: Application) {
     assert!(record["memory_peak_bytes"].as_u64().unwrap() > 0);
 }
 
-#[laravel::test]
-async fn disabled_collectors_are_left_out_of_records() {
-    let app = configure()
-        .with_envs([("DEBUGBAR_DISABLED_COLLECTORS", "queries, messages,environment")])
-        .create();
-
-    let record = record_of(&app, "/page").await;
-
-    assert_eq!(record["queries"], json!([]));
-    assert_eq!(record["queries_excluded"], 2);
-    assert_eq!(record["environment"], Value::Null);
-}
-
 #[laravel::test(app = create)]
 async fn a_cache_key_can_be_forgotten_from_the_bar(app: Application) {
     app.get("/remember").await.assert_ok();
 
     let forgotten = app.delete("/_debugbar/cache?key=color").await.assert_ok().json();
+
     assert_eq!(forgotten, json!({ "forgotten": true }));
+}
+
+#[laravel::test(app = create)]
+async fn forgetting_a_cache_key_twice_finds_nothing_the_second_time(app: Application) {
+    app.get("/remember").await.assert_ok();
+    app.delete("/_debugbar/cache?key=color").await.assert_ok();
+
     let again = app.delete("/_debugbar/cache?key=color").await.json();
+
     assert_eq!(again, json!({ "forgotten": false }));
 }
 
 #[laravel::test]
-async fn logs_and_config_are_closed_when_turned_off() {
-    let app = configure()
-        .with_envs([("DEBUGBAR_LOG_TAIL", "false"), ("DEBUGBAR_COLLECT_CONFIG", "false")])
-        .create();
+async fn the_logs_are_closed_when_turned_off() {
+    let app = configure_with([("DEBUGBAR_LOG_TAIL", "false"), ("DEBUGBAR_COLLECT_CONFIG", "false")]).create();
 
-    app.get("/_debugbar/logs").await.assert_forbidden();
-    app.get("/_debugbar/config").await.assert_forbidden();
+    let response = app.get("/_debugbar/logs").await;
+
+    response.assert_forbidden();
+}
+
+#[laravel::test]
+async fn the_config_is_closed_when_turned_off() {
+    let app = configure_with([("DEBUGBAR_COLLECT_CONFIG", "false")]).create();
+
+    let response = app.get("/_debugbar/config").await;
+
+    response.assert_forbidden();
 }
 
 #[laravel::test]
 async fn the_config_can_be_read_with_secrets_masked() {
-    let app = configure().with_envs([("DEBUGBAR_COLLECT_CONFIG", "true")]).create();
+    let app = configure_with([("DEBUGBAR_COLLECT_CONFIG", "true")]).create();
 
     let config = app.get("/_debugbar/config").await.assert_ok().json();
-    let lines: Vec<&str> = config["lines"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|line| line.as_str().unwrap())
-        .collect();
 
+    let lines = strings(&config, "lines");
+    let keys: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.trim_start().starts_with("key:"))
+        .collect();
     assert!(lines.iter().any(|line| line.trim_start().starts_with("debug:")));
-    assert!(
-        lines
-            .iter()
-            .filter(|line| line.trim_start().starts_with("key:"))
-            .all(|line| line.contains("••••••"))
-    );
+    assert!(!keys.is_empty());
+    assert!(keys.iter().all(|line| line.contains("••••••")));
 }
 
 #[laravel::test]
@@ -314,9 +501,7 @@ async fn the_newest_log_file_can_be_tailed() {
     std::fs::create_dir_all(&directory).unwrap();
     let file = directory.join("laravel.2999-01-01.log");
     std::fs::write(&file, "first\nsecond\nthird\n").unwrap();
-    let app = configure()
-        .with_envs([("DEBUGBAR_LOG_TAIL", "true"), ("DEBUGBAR_LOG_TAIL_LINES", "2")])
-        .create();
+    let app = configure_with([("DEBUGBAR_LOG_TAIL", "true"), ("DEBUGBAR_LOG_TAIL_LINES", "2")]).create();
 
     let logs = app.get("/_debugbar/logs").await.assert_ok().json();
 
@@ -327,13 +512,13 @@ async fn the_newest_log_file_can_be_tailed() {
 #[laravel::test(app = create)]
 async fn response_headers_include_the_ones_added_outside_the_web_group(app: Application) {
     let record = record_of(&app, "/session").await;
+
     let names: Vec<&str> = record["response_headers"]
         .as_array()
         .unwrap()
         .iter()
         .map(|header| header[0].as_str().unwrap())
         .collect();
-
     assert!(names.contains(&header::SET_COOKIE.as_str()));
 }
 

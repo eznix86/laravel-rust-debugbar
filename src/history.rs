@@ -642,33 +642,52 @@ mod tests {
     use crate::recorder::Collected;
     use crate::storage::{MemoryStorage, Storage};
 
-    #[tokio::test]
-    async fn records_older_than_the_history_hours_are_dropped_on_the_next_store() {
+    async fn storage_with_an_old_record() -> std::sync::Arc<MemoryStorage> {
         let storage = std::sync::Arc::new(MemoryStorage::default());
         storage
             .save(&RequestRecord::new(1, RecordKind::Request, "GET", "/old"))
             .await
             .unwrap();
 
-        let kept = History::new(storage.clone(), 50, 100).max_age_hours(0);
-        kept.store(
-            RequestRecord::new(kept.next_id(), RecordKind::Request, "GET", "/new"),
-            Collected::default(),
-        )
-        .await
-        .unwrap();
-        assert!(storage.find(1).await.unwrap().is_some());
+        storage
+    }
 
-        let expiring = History::new(storage.clone(), 50, 100).max_age_hours(24);
-        expiring
+    async fn store_new_record(history: &History) {
+        history
             .store(
-                RequestRecord::new(expiring.next_id(), RecordKind::Request, "GET", "/new"),
+                RequestRecord::new(history.next_id(), RecordKind::Request, "GET", "/new"),
                 Collected::default(),
             )
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn records_are_kept_when_the_history_has_no_age_limit() {
+        let storage = storage_with_an_old_record().await;
+        let history = History::new(storage.clone(), 50, 100).max_age_hours(0);
+
+        store_new_record(&history).await;
+
+        assert!(storage.find(1).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn records_older_than_the_history_hours_are_dropped_on_the_next_store() {
+        let storage = storage_with_an_old_record().await;
+        let history = History::new(storage.clone(), 50, 100).max_age_hours(24);
+
+        store_new_record(&history).await;
+
         assert!(storage.find(1).await.unwrap().is_none());
-        assert_eq!(storage.summaries().await.unwrap().len(), 2);
+        let uris: Vec<_> = storage
+            .summaries()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|summary| summary.uri)
+            .collect();
+        assert_eq!(uris, ["/new"]);
     }
 
     #[test]

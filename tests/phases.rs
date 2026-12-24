@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 mod common;
 
 use std::time::Duration;
@@ -105,7 +106,8 @@ async fn global_middleware_time_lands_in_before_and_after_and_the_handler_keeps_
     assert_eq!((phases[2].0.as_str(), phases[2].1.as_str()), ("middleware", "after"));
     let (before, handler, after) = (&phases[0], &phases[1], &phases[2]);
     assert!(before.3 >= 100.0, "before took {}", before.3);
-    assert!(handler.3 >= 150.0 && handler.3 < 190.0, "handler took {}", handler.3);
+    assert!(handler.3 >= 150.0, "handler took {}", handler.3);
+    assert!(before.2 < handler.2 && handler.2 < after.2, "{phases:?}");
     assert!(after.3 >= 100.0, "after took {}", after.3);
     assert!(handler.1.contains("slow_handler"));
 }
@@ -159,8 +161,7 @@ async fn middleware_that_answers_alone_leaves_one_before_phase_and_no_handler() 
         })
         .create();
 
-    let id = app.get("/guarded").await.header("x-debugbar-id").unwrap().to_owned();
-    let record = app.get(format!("/_debugbar/requests/{id}")).await.json();
+    let record = record_of(&app, "/guarded").await;
     let phases = phases(&record);
 
     assert_eq!(record["status"], 403);

@@ -804,20 +804,29 @@ mod tests {
         RequestRecord::new(id, RecordKind::Request, "GET", format!("/pages/{id}"))
     }
 
-    async fn keeps_records_and_lists_the_newest_first(storage: &dyn Storage) {
-        storage.save(&record(1)).await.unwrap();
-        storage.save(&record(2)).await.unwrap();
-
-        let ids: Vec<u64> = storage
+    async fn ids(storage: &dyn Storage) -> Vec<u64> {
+        storage
             .summaries()
             .await
             .unwrap()
             .iter()
             .map(|summary| summary.id)
-            .collect();
-        assert_eq!(ids, [2, 1]);
+            .collect()
+    }
+
+    async fn keeps_records_and_lists_the_newest_first(storage: &dyn Storage) {
+        storage.save(&record(1)).await.unwrap();
+        storage.save(&record(2)).await.unwrap();
+
+        assert_eq!(ids(storage).await, [2, 1]);
         assert_eq!(storage.find(1).await.unwrap().unwrap().uri, "/pages/1");
         assert!(storage.find(3).await.unwrap().is_none());
+    }
+
+    async fn saved_up_to(storage: &dyn Storage, last: u64) {
+        for id in 1..=last {
+            storage.save(&record(id)).await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -835,26 +844,38 @@ mod tests {
 
     #[cfg(feature = "sqlite-storage")]
     #[tokio::test]
-    async fn sqlite_storage_keeps_prunes_and_clears_records() {
+    async fn sqlite_storage_keeps_records_and_lists_the_newest_first() {
         let path = directory().with_extension("sqlite");
         let storage = super::SqliteStorage::open(&path).unwrap();
+
         keeps_records_and_lists_the_newest_first(&storage).await;
 
-        for id in 3..=12 {
-            storage.save(&record(id)).await.unwrap();
-        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(feature = "sqlite-storage")]
+    #[tokio::test]
+    async fn sqlite_storage_prunes_by_count_and_by_cutoff() {
+        let path = directory().with_extension("sqlite");
+        let storage = super::SqliteStorage::open(&path).unwrap();
+        saved_up_to(&storage, 12).await;
+
         storage.prune(5, 0).await.unwrap();
         storage.prune(5, 10).await.unwrap();
-        let ids: Vec<u64> = storage
-            .summaries()
-            .await
-            .unwrap()
-            .iter()
-            .map(|summary| summary.id)
-            .collect();
-        assert_eq!(ids, [12, 11, 10]);
+
+        assert_eq!(ids(&storage).await, [12, 11, 10]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(feature = "sqlite-storage")]
+    #[tokio::test]
+    async fn sqlite_storage_clears_its_records() {
+        let path = directory().with_extension("sqlite");
+        let storage = super::SqliteStorage::open(&path).unwrap();
+        saved_up_to(&storage, 3).await;
 
         storage.clear().await.unwrap();
+
         assert!(storage.summaries().await.unwrap().is_empty());
         let _ = std::fs::remove_file(path);
     }
@@ -867,13 +888,7 @@ mod tests {
             storage.prune(10, 0).await.unwrap();
         }
 
-        let ids: Vec<u64> = storage
-            .summaries()
-            .await
-            .unwrap()
-            .iter()
-            .map(|summary| summary.id)
-            .collect();
+        let ids = ids(&storage).await;
         assert!(ids.len() <= 12 && ids.len() >= 10);
         assert_eq!(ids[0], 13);
         assert!(storage.find(1).await.unwrap().is_none());
@@ -882,30 +897,48 @@ mod tests {
     }
 
     #[cfg(feature = "redis-storage")]
+    fn redis_storage() -> super::RedisStorage {
+        let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
+        let prefix = format!("debugbar-test-{}-{}:", std::process::id(), directory().display());
+
+        super::RedisStorage::open(&url, Some(15), prefix).unwrap()
+    }
+
+    #[cfg(feature = "redis-storage")]
     #[tokio::test]
     #[ignore = "needs a Redis server at REDIS_URL"]
-    async fn redis_storage_keeps_prunes_and_clears_records() {
-        let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_owned());
-        let prefix = format!("debugbar-test-{}:", std::process::id());
-        let storage = super::RedisStorage::open(&url, Some(15), prefix).unwrap();
+    async fn redis_storage_keeps_records_and_lists_the_newest_first() {
+        let storage = redis_storage();
+
         keeps_records_and_lists_the_newest_first(&storage).await;
 
-        for id in 3..=12 {
-            storage.save(&record(id)).await.unwrap();
-        }
+        storage.clear().await.unwrap();
+    }
+
+    #[cfg(feature = "redis-storage")]
+    #[tokio::test]
+    #[ignore = "needs a Redis server at REDIS_URL"]
+    async fn redis_storage_prunes_by_count_and_by_cutoff() {
+        let storage = redis_storage();
+        saved_up_to(&storage, 12).await;
+
         storage.prune(5, 0).await.unwrap();
         storage.prune(5, 10).await.unwrap();
-        let ids: Vec<u64> = storage
-            .summaries()
-            .await
-            .unwrap()
-            .iter()
-            .map(|summary| summary.id)
-            .collect();
-        assert_eq!(ids, [12, 11, 10]);
+
+        assert_eq!(ids(&storage).await, [12, 11, 10]);
         assert!(storage.find(9).await.unwrap().is_none());
+        storage.clear().await.unwrap();
+    }
+
+    #[cfg(feature = "redis-storage")]
+    #[tokio::test]
+    #[ignore = "needs a Redis server at REDIS_URL"]
+    async fn redis_storage_clears_its_records() {
+        let storage = redis_storage();
+        saved_up_to(&storage, 3).await;
 
         storage.clear().await.unwrap();
+
         assert!(storage.summaries().await.unwrap().is_empty());
     }
 
@@ -939,9 +972,43 @@ mod tests {
             .map(|kept| kept.note)
             .collect();
         assert_eq!(notes, ["first", "second, edited"]);
-        assert!(store.delete_annotation(1).await.unwrap());
-        assert!(!store.delete_annotation(1).await.unwrap());
+    }
+
+    async fn deletes_an_annotation_once(storage: &dyn Storage) {
+        let store = storage.annotation_store().unwrap();
+        store.save_annotation(&annotation(1, "first")).await.unwrap();
+        store.save_annotation(&annotation(2, "second")).await.unwrap();
+
+        let first_time = store.delete_annotation(1).await.unwrap();
+        let second_time = store.delete_annotation(1).await.unwrap();
+
+        assert!(first_time);
+        assert!(!second_time);
         assert_eq!(store.annotations().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn memory_storage_deletes_an_annotation_once() {
+        deletes_an_annotation_once(&MemoryStorage::default()).await;
+    }
+
+    #[tokio::test]
+    async fn file_storage_deletes_an_annotation_once() {
+        let directory = directory();
+
+        deletes_an_annotation_once(&FileStorage::new(&directory)).await;
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "sqlite-storage")]
+    #[tokio::test]
+    async fn sqlite_storage_deletes_an_annotation_once() {
+        let path = directory().with_extension("sqlite");
+
+        deletes_an_annotation_once(&super::SqliteStorage::open(&path).unwrap()).await;
+
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -965,22 +1032,32 @@ mod tests {
         let storage = saved.await.unwrap();
         pruned.await.unwrap();
 
-        let ids: Vec<u64> = storage
-            .summaries()
-            .await
-            .unwrap()
-            .iter()
-            .map(|summary| summary.id)
-            .collect();
+        storage.prune(50, 0).await.unwrap();
+
+        let ids = ids(&storage).await;
         let _ = std::fs::remove_dir_all(directory);
-        assert_eq!(ids[0], 300);
-        assert!(ids.windows(2).all(|pair| pair[0] == pair[1] + 1));
+        let oldest = 300 - ids.len() as u64 + 1;
+        assert_eq!(ids, (oldest..=300).rev().collect::<Vec<_>>());
+        assert!((50..=60).contains(&ids.len()), "{}", ids.len());
     }
 
     #[tokio::test]
-    async fn memory_and_file_storage_keep_annotations_through_pruning_and_clearing() {
-        let directory = directory();
+    async fn memory_storage_keeps_annotations_through_pruning_and_clearing() {
         keeps_annotations_through_pruning_and_clearing(&MemoryStorage::default()).await;
+    }
+
+    #[tokio::test]
+    async fn file_storage_keeps_annotations_through_pruning_and_clearing() {
+        let directory = directory();
+
+        keeps_annotations_through_pruning_and_clearing(&FileStorage::new(&directory)).await;
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn file_storage_leaves_only_its_annotation_and_lock_files_after_clearing() {
+        let directory = directory();
         keeps_annotations_through_pruning_and_clearing(&FileStorage::new(&directory)).await;
 
         let mut leftovers: Vec<_> = std::fs::read_dir(&directory)
@@ -989,6 +1066,7 @@ mod tests {
             .map(|entry| entry.file_name())
             .collect();
         leftovers.sort();
+
         assert_eq!(leftovers, ["annotations.json", "annotations.lock", "index.lock"]);
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -1046,28 +1124,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    async fn prunes_records_older_than_the_cutoff_whatever_the_count(storage: &dyn Storage) {
+        saved_up_to(storage, 4).await;
+
+        storage.prune(50, 3).await.unwrap();
+
+        assert_eq!(ids(storage).await, [4, 3]);
+        assert!(storage.find(1).await.unwrap().is_none());
+    }
+
     #[tokio::test]
-    async fn records_older_than_the_cutoff_are_pruned_whatever_the_count() {
-        let directory = directory();
-        let file = FileStorage::new(&directory);
-        let memory = MemoryStorage::default();
+    async fn memory_storage_prunes_records_older_than_the_cutoff_whatever_the_count() {
+        prunes_records_older_than_the_cutoff_whatever_the_count(&MemoryStorage::default()).await;
+    }
 
-        for storage in [&file as &dyn Storage, &memory] {
-            for id in 1..=4 {
-                storage.save(&record(id)).await.unwrap();
-            }
-            storage.prune(50, 3).await.unwrap();
+    #[tokio::test]
+    async fn file_storage_prunes_records_older_than_the_cutoff_whatever_the_count() {
+        let storage = FileStorage::new(directory());
 
-            let ids: Vec<u64> = storage
-                .summaries()
-                .await
-                .unwrap()
-                .iter()
-                .map(|summary| summary.id)
-                .collect();
-            assert_eq!(ids, [4, 3]);
-            assert!(storage.find(1).await.unwrap().is_none());
-        }
-        file.clear().await.unwrap();
+        prunes_records_older_than_the_cutoff_whatever_the_count(&storage).await;
+
+        storage.clear().await.unwrap();
     }
 }
