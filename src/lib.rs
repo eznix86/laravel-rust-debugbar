@@ -70,15 +70,7 @@ impl ServiceProvider for DebugbarServiceProvider {
         let history = Arc::new(history(app.config(), &settings));
 
         app.instance_as(history.clone());
-        app.commands()
-            .add::<Find>()
-            .add::<Get>()
-            .add::<Queries>()
-            .add::<Clear>()
-            .add::<Annotations>()
-            .add::<ResolveAnnotation>()
-            .add::<WatchAnnotations>()
-            .add::<Skills>();
+        register_commands(app);
 
         let active = enabled(app.config());
         if !active && !settings.force_allow_enable {
@@ -89,51 +81,8 @@ impl ServiceProvider for DebugbarServiceProvider {
         #[cfg(feature = "ai")]
         ai_listeners::listen(app.events());
 
-        let prefix = settings.prefix();
-        app.routing().assets("debugbar", laravel::embed!("resources/assets"));
-        let domain = settings.route_domain.clone();
-        app.routing().web(move |route| {
-            let group = route.prefix(&prefix);
-            let group = match &domain {
-                Some(domain) => group.domain(domain),
-                None => group,
-            };
-            let group = match routes::extra_middleware() {
-                Some(middleware) => group.middleware(middleware),
-                None => group,
-            };
-            group.group(|route| {
-                route.get("/requests", index);
-                route.delete("/requests", destroy);
-                route.get("/requests/{id}", show);
-                route.get("/requests/{id}/queries/{index}/explain", explain);
-                route.get("/requests/{id}/queries/{index}/result", result);
-                route.delete("/cache", forget_cache);
-                route.get("/logs", logs);
-                route.get("/config", config_values);
-                route.get("/annotations", annotations::index);
-                route.post("/annotations", annotations::store);
-                route.patch("/annotations/{id}", annotations::update);
-                route.delete("/annotations/{id}", annotations::destroy);
-            });
-            route.get("/__clockwork/{id}", clockwork);
-        });
-        app.middleware().prepend(CollectRequests::new(
-            history.clone(),
-            settings.clone(),
-            root().display().to_string(),
-            active,
-        ));
-        app.middleware().web(|web| {
-            web.append(CollectSession::new(settings.clone())).append(MarkHandler);
-        });
-        app.middleware().api(|api| {
-            api.append(MarkHandler);
-        });
-
-        let layer = MessagesLayer::new(history).excluding_views(&settings.view_exclude);
-        app.logging()
-            .layer(if active { layer } else { layer.inactive_until_enabled() });
+        register_routes(app, &settings);
+        register_middleware(app, &history, &settings, active);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -146,16 +95,79 @@ impl ServiceProvider for DebugbarServiceProvider {
     }
 }
 
-fn history(config: &Config, settings: &DebugbarConfig) -> History {
-    let history = |storage: Box<dyn Storage>| {
-        History::new(storage, settings.history, settings.slow_query_ms)
-            .max_age_hours(settings.history_hours)
-            .only_slow_queries(settings.only_slow_queries)
-            .disabled_collectors(&settings.disabled_collectors)
-    };
+fn register_commands(app: &mut Registrar) {
+    app.commands()
+        .add::<Find>()
+        .add::<Get>()
+        .add::<Queries>()
+        .add::<Clear>()
+        .add::<Annotations>()
+        .add::<ResolveAnnotation>()
+        .add::<WatchAnnotations>()
+        .add::<Skills>();
+}
 
+fn register_routes(app: &mut Registrar, settings: &DebugbarConfig) {
+    let prefix = settings.prefix();
+    app.routing().assets("debugbar", laravel::embed!("resources/assets"));
+    let domain = settings.route_domain.clone();
+    app.routing().web(move |route| {
+        let group = route.prefix(&prefix);
+        let group = match &domain {
+            Some(domain) => group.domain(domain),
+            None => group,
+        };
+        let group = match routes::extra_middleware() {
+            Some(middleware) => group.middleware(middleware),
+            None => group,
+        };
+        group.group(|route| {
+            route.get("/requests", index);
+            route.delete("/requests", destroy);
+            route.get("/requests/{id}", show);
+            route.get("/requests/{id}/queries/{index}/explain", explain);
+            route.get("/requests/{id}/queries/{index}/result", result);
+            route.delete("/cache", forget_cache);
+            route.get("/logs", logs);
+            route.get("/config", config_values);
+            route.get("/annotations", annotations::index);
+            route.post("/annotations", annotations::store);
+            route.patch("/annotations/{id}", annotations::update);
+            route.delete("/annotations/{id}", annotations::destroy);
+        });
+        route.get("/__clockwork/{id}", clockwork);
+    });
+}
+
+fn register_middleware(app: &mut Registrar, history: &Arc<History>, settings: &Arc<DebugbarConfig>, active: bool) {
+    app.middleware().prepend(CollectRequests::new(
+        history.clone(),
+        settings.clone(),
+        root().display().to_string(),
+        active,
+    ));
+    app.middleware().web(|web| {
+        web.append(CollectSession::new(settings.clone())).append(MarkHandler);
+    });
+    app.middleware().api(|api| {
+        api.append(MarkHandler);
+    });
+
+    let layer = MessagesLayer::new(history.clone()).excluding_views(&settings.view_exclude);
+    app.logging()
+        .layer(if active { layer } else { layer.inactive_until_enabled() });
+}
+
+fn history(config: &Config, settings: &DebugbarConfig) -> History {
+    History::new(storage(config, settings), settings.history, settings.slow_query_ms)
+        .max_age_hours(settings.history_hours)
+        .only_slow_queries(settings.only_slow_queries)
+        .disabled_collectors(&settings.disabled_collectors)
+}
+
+fn storage(config: &Config, settings: &DebugbarConfig) -> Box<dyn Storage> {
     if let Some(storage) = storage::custom() {
-        return history(Box::new(storage));
+        return Box::new(storage);
     }
 
     match settings.storage.as_str() {
@@ -166,29 +178,29 @@ fn history(config: &Config, settings: &DebugbarConfig) -> History {
                 .as_ref()
                 .map_or_else(|| config.app.storage_path("debugbar.sqlite"), PathBuf::from);
             match SqliteStorage::open(&path) {
-                Ok(storage) => history(Box::new(storage)),
+                Ok(storage) => Box::new(storage),
                 Err(error) => {
                     tracing::warn!(target: "laravel_rust_debugbar", %error, "The debugbar couldn't open its SQLite storage, so it keeps records in memory");
-                    history(Box::<MemoryStorage>::default())
+                    Box::<MemoryStorage>::default()
                 }
             }
         }
         #[cfg(feature = "redis-storage")]
         "redis" => match redis_storage(config, &settings.redis_connection) {
-            Ok(storage) => history(Box::new(storage)),
+            Ok(storage) => Box::new(storage),
             Err(error) => {
                 tracing::warn!(target: "laravel_rust_debugbar", %error, "The debugbar couldn't use its Redis storage, so it keeps records in memory");
-                history(Box::<MemoryStorage>::default())
+                Box::<MemoryStorage>::default()
             }
         },
-        "memory" => history(Box::<MemoryStorage>::default()),
-        "database" => history(Box::<DatabaseStorage>::default()),
-        _ => history(Box::new(FileStorage::new(
+        "memory" => Box::<MemoryStorage>::default(),
+        "database" => Box::<DatabaseStorage>::default(),
+        _ => Box::new(FileStorage::new(
             settings
                 .storage_path
                 .as_ref()
                 .map_or_else(|| config.app.storage_path("debugbar"), PathBuf::from),
-        ))),
+        )),
     }
 }
 

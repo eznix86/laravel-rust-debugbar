@@ -6,7 +6,7 @@ use laravel::db::{Driver, QueryInfo};
 
 use crate::config::DebugbarConfig;
 use crate::history::{Message, Query};
-use crate::recorder::{milliseconds, record as collect};
+use crate::recorder::{Collected, milliseconds, record as collect};
 
 struct Settings {
     root: PathBuf,
@@ -42,46 +42,22 @@ fn record(query: &QueryInfo, settings: &Settings) {
     let location = format!("{}:{}", short_path(query.location.file()), query.location.line());
 
     collect(|recorder, collected| {
-        let recorded = collected.queries.len();
-        if recorded >= settings.hard_limit {
-            collected.queries_excluded += 1;
-            if !collected.hard_limited {
-                collected.hard_limited = true;
-                collected.messages.push(limit_message(
-                    recorder.since_start(finished),
-                    format!(
-                        "The query hard limit of {} was reached. Later queries are not recorded.",
-                        settings.hard_limit
-                    ),
-                ));
-            }
+        let at_ms = recorder.since_start(finished);
+        if !settings.admit(collected, at_ms) {
             return;
         }
 
-        let detailed = recorded < settings.soft_limit;
-        let backtrace = if settings.backtrace && detailed {
-            app_frames(
-                &Backtrace::force_capture().to_string(),
-                &settings.root,
-                &settings.backtrace_exclude,
-                settings.frames,
-            )
-        } else {
-            Vec::new()
-        };
-        if [Some(&location), backtrace.first()].into_iter().flatten().any(|place| {
-            settings
-                .exclude_paths
-                .iter()
-                .any(|path| place.starts_with(path.as_str()))
-        }) {
+        let recorded = collected.queries.len();
+        let detail = settings.detail(recorded);
+        let backtrace = settings.backtrace(detail);
+        if settings.excludes(&location, &backtrace) {
             collected.queries_excluded += 1;
             return;
         }
 
         if recorded == settings.soft_limit {
             collected.messages.push(limit_message(
-                recorder.since_start(finished),
+                at_ms,
                 format!(
                     "The query soft limit of {} was reached. Later queries have no bindings or backtrace.",
                     settings.soft_limit
@@ -89,8 +65,80 @@ fn record(query: &QueryInfo, settings: &Settings) {
             ));
         }
 
-        let bindings: Vec<String> = if detailed {
-            query
+        let start_ms = recorder.since_start(finished.checked_sub(duration).unwrap_or(finished));
+        collected
+            .queries
+            .push(settings.query(query, detail, location, backtrace, start_ms, milliseconds(duration)));
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    Full,
+    Bare,
+}
+
+impl Settings {
+    fn admit(&self, collected: &mut Collected, at_ms: f64) -> bool {
+        if collected.queries.len() < self.hard_limit {
+            return true;
+        }
+
+        collected.queries_excluded += 1;
+        if !collected.hard_limited {
+            collected.hard_limited = true;
+            collected.messages.push(limit_message(
+                at_ms,
+                format!(
+                    "The query hard limit of {} was reached. Later queries are not recorded.",
+                    self.hard_limit
+                ),
+            ));
+        }
+
+        false
+    }
+
+    fn detail(&self, recorded: usize) -> Detail {
+        if recorded < self.soft_limit {
+            Detail::Full
+        } else {
+            Detail::Bare
+        }
+    }
+
+    fn backtrace(&self, detail: Detail) -> Vec<String> {
+        if !self.backtrace || detail == Detail::Bare {
+            return Vec::new();
+        }
+
+        app_frames(
+            &Backtrace::force_capture().to_string(),
+            &self.root,
+            &self.backtrace_exclude,
+            self.frames,
+        )
+    }
+
+    fn excludes(&self, location: &str, backtrace: &[String]) -> bool {
+        [Some(location), backtrace.first().map(String::as_str)]
+            .into_iter()
+            .flatten()
+            .any(|place| self.exclude_paths.iter().any(|path| place.starts_with(path.as_str())))
+    }
+
+    fn query(
+        &self,
+        query: &QueryInfo,
+        detail: Detail,
+        location: String,
+        backtrace: Vec<String>,
+        start_ms: f64,
+        duration_ms: f64,
+    ) -> Query {
+        let is_select = is_explainable(query.driver, &query.sql);
+        let bindings = match detail {
+            Detail::Full => query
                 .bindings
                 .iter()
                 .map(|binding| {
@@ -99,28 +147,26 @@ fn record(query: &QueryInfo, settings: &Settings) {
                         .clone()
                         .unwrap_or_else(|| format!("<{}>", short_type_name(binding.type_name)))
                 })
-                .collect()
-        } else {
-            Vec::new()
+                .collect(),
+            Detail::Bare => Vec::new(),
         };
-        let is_select = is_explainable(query.driver, &query.sql);
 
-        collected.queries.push(Query {
+        Query {
             sql: query.sql.clone(),
-            bindings_hidden: !detailed || query.bindings.iter().any(|binding| binding.value.is_none()),
-            runnable: settings.runnable && is_select && query.bindings.is_empty(),
+            bindings_hidden: detail == Detail::Bare || query.bindings.iter().any(|binding| binding.value.is_none()),
+            runnable: self.runnable && is_select && query.bindings.is_empty(),
             bindings,
             origin: backtrace.first().cloned(),
             backtrace,
-            explainable: settings.explain && is_select,
+            explainable: self.explain && is_select,
             connection: query.connection.clone(),
             location,
-            start_ms: recorder.since_start(finished.checked_sub(duration).unwrap_or(finished)),
-            duration_ms: milliseconds(duration),
+            start_ms,
+            duration_ms,
             duplicate: false,
             slow: false,
-        });
-    });
+        }
+    }
 }
 
 fn limit_message(at_ms: f64, message: String) -> Message {

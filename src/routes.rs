@@ -35,12 +35,7 @@ impl From<HistoryFilter> for Filter {
             method: filter.method.filter(|method| !method.is_empty()),
             uri: filter.uri.filter(|uri| !uri.is_empty()),
             ip: filter.ip.filter(|ip| !ip.is_empty()),
-            kind: filter.kind.as_deref().and_then(|kind| match kind {
-                "request" => Some(RecordKind::Request),
-                "command" => Some(RecordKind::Command),
-                "job" => Some(RecordKind::Job),
-                _ => None,
-            }),
+            kind: filter.kind.as_deref().and_then(RecordKind::parse),
             offset: filter.offset,
             limit: Some(filter.limit),
         }
@@ -82,8 +77,7 @@ pub async fn explain(
     let settings = settings();
     guard(settings.allows_record_from(request.ip()))?;
 
-    let record = history.find(id).await?.ok_or_else(|| laravel::abort(404))?;
-    let query = record.queries.get(index).ok_or_else(|| laravel::abort(404))?;
+    let query = recorded_query(&history, id, index).await?;
 
     if !query.explainable {
         return Ok(unprocessable("This query can't be explained."));
@@ -91,7 +85,7 @@ pub async fn explain(
 
     let connection = laravel::db::connection(&query.connection)?;
 
-    Ok(match query_plan::plan(&connection, query).await {
+    Ok(match query_plan::plan(&connection, &query).await {
         Ok(plan) => Json(json!({ "plan": plan })).into_response(),
         Err(error) => unprocessable(&error.to_string()),
     })
@@ -104,8 +98,7 @@ pub async fn result(
 ) -> laravel::Result<Response> {
     guard(settings().allows_record_from(request.ip()))?;
 
-    let record = history.find(id).await?.ok_or_else(|| laravel::abort(404))?;
-    let query = record.queries.get(index).ok_or_else(|| laravel::abort(404))?;
+    let query = recorded_query(&history, id, index).await?;
 
     if !query.runnable {
         return Ok(unprocessable("This query can't be run again."));
@@ -117,6 +110,12 @@ pub async fn result(
         Ok(result) => Json(json!({ "columns": result.columns, "rows": result.rows })).into_response(),
         Err(error) => unprocessable(&error.to_string()),
     })
+}
+
+async fn recorded_query(history: &History, id: u64, index: usize) -> laravel::Result<crate::history::Query> {
+    let record = history.find(id).await?.ok_or_else(|| laravel::abort(404))?;
+
+    record.queries.into_iter().nth(index).ok_or_else(|| laravel::abort(404))
 }
 
 #[laravel::query]
@@ -235,21 +234,10 @@ pub async fn clockwork(
         "responseTime": started + record.duration_ms / 1000.0,
         "responseDuration": record.duration_ms,
         "headers": record.request_headers.iter().map(|(name, value)| (name.clone(), json!([value]))).collect::<serde_json::Map<_, _>>(),
-        "databaseQueries": record.queries.iter().map(|query| json!({
-            "query": query.sql,
-            "duration": query.duration_ms,
-            "connection": query.connection,
-            "file": query.origin.as_ref().unwrap_or(&query.location).rsplit_once(':').map(|(file, _)| file),
-            "line": query.origin.as_ref().unwrap_or(&query.location).rsplit_once(':').and_then(|(_, line)| line.parse::<u64>().ok()),
-        })).collect::<Vec<_>>(),
+        "databaseQueries": record.queries.iter().map(clockwork_query).collect::<Vec<_>>(),
         "databaseQueriesCount": record.queries.len(),
         "databaseDuration": record.queries.iter().fold(0.0, |total, query| total + query.duration_ms),
-        "log": record.messages.iter().map(|message| json!({
-            "message": message.message,
-            "level": message.level.to_lowercase(),
-            "time": started + message.at_ms / 1000.0,
-            "context": message.fields.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect::<serde_json::Map<_, _>>(),
-        })).collect::<Vec<_>>(),
+        "log": record.messages.iter().map(|message| clockwork_message(started, message)).collect::<Vec<_>>(),
         "timelineData": record.measures.iter().map(|measure| json!({
             "description": measure.label,
             "start": started + measure.start_ms / 1000.0,
@@ -258,6 +246,34 @@ pub async fn clockwork(
         })).collect::<Vec<_>>(),
         "memoryUsage": record.memory_request_peak_bytes.or(record.memory_peak_bytes),
     })))
+}
+
+fn clockwork_query(query: &crate::history::Query) -> Value {
+    let (file, line) = split_location(query.origin.as_ref().unwrap_or(&query.location));
+
+    json!({
+        "query": query.sql,
+        "duration": query.duration_ms,
+        "connection": query.connection,
+        "file": file,
+        "line": line,
+    })
+}
+
+fn clockwork_message(started: f64, message: &crate::history::Message) -> Value {
+    json!({
+        "message": message.message,
+        "level": message.level.to_lowercase(),
+        "time": started + message.at_ms / 1000.0,
+        "context": message.fields.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+fn split_location(location: &str) -> (Option<&str>, Option<u64>) {
+    match location.rsplit_once(':') {
+        Some((file, line)) => (Some(file), line.parse().ok()),
+        None => (None, None),
+    }
 }
 
 fn settings() -> DebugbarConfig {

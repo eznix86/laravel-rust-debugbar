@@ -40,7 +40,10 @@ impl Find {
             method: self.method,
             uri: self.uri,
             ip: self.ip,
-            kind: self.kind.as_deref().map(parse_kind),
+            kind: self
+                .kind
+                .as_deref()
+                .map(|kind| RecordKind::parse(kind).unwrap_or(RecordKind::Request)),
             ..Filter::default()
         };
         let summaries: Vec<_> = history
@@ -79,7 +82,7 @@ impl Find {
                 [
                     summary.id.to_string(),
                     ago(now.saturating_sub(summary.time_ms)),
-                    kind_name(summary.kind).to_owned(),
+                    summary.kind.name().to_owned(),
                     summary.method.clone(),
                     summary.uri.clone(),
                     summary.status.to_string(),
@@ -132,7 +135,7 @@ impl Get {
 
         let mut rows = vec![
             ["ID".to_owned(), record.id.to_string()],
-            ["Kind".to_owned(), kind_name(record.kind).to_owned()],
+            ["Kind".to_owned(), record.kind.name().to_owned()],
             ["Method".to_owned(), record.method.clone()],
             ["URI".to_owned(), record.uri.clone()],
             ["Status".to_owned(), record.status.to_string()],
@@ -204,17 +207,11 @@ impl Queries {
             return Ok(1);
         };
 
-        let mut plans = BTreeMap::new();
-        if self.explain {
-            for (index, query) in record.queries.iter().enumerate().filter(|(_, query)| query.explainable) {
-                let connection = laravel::db::connection(&query.connection)?;
-                let plan = crate::query_plan::plan(&connection, query)
-                    .await
-                    .unwrap_or_else(|error| vec![format!("EXPLAIN failed: {error}")]);
-                plans.insert(index, plan);
-            }
-        }
-
+        let plans = if self.explain {
+            explain_all(&record.queries).await?
+        } else {
+            BTreeMap::new()
+        };
         let report = QueryReport {
             queries: &record.queries,
             excluded: record.queries_excluded,
@@ -243,46 +240,71 @@ impl Queries {
             return Ok(0);
         }
 
-        console.table(
-            ["#", "Time", "SQL", "Where", "Flags"],
-            record.queries.iter().enumerate().map(|(index, query)| {
-                let flags: Vec<&str> = [(query.duplicate, "duplicate"), (query.slow, "slow")]
-                    .into_iter()
-                    .filter_map(|(on, flag)| on.then_some(flag))
-                    .collect();
-                [
-                    index.to_string(),
-                    format!("{:.2} ms", query.duration_ms),
-                    query.sql.clone(),
-                    query.origin.clone().unwrap_or_else(|| query.location.clone()),
-                    flags.join(", "),
-                ]
-            }),
-        );
-
-        for (index, plan) in &report.plans {
-            console.line(format!("Plan for query #{index}:"));
-            for line in plan {
-                console.line(format!("  {line}"));
-            }
-        }
-
-        if !report.repeated.is_empty() {
-            console.warn("Repeated query shapes, which may be N+1 queries:");
-            console.table(
-                ["Count", "Total", "SQL"],
-                report.repeated.iter().map(|shape| {
-                    [
-                        shape.count.to_string(),
-                        format!("{:.2} ms", shape.total_ms),
-                        shape.sql.clone(),
-                    ]
-                }),
-            );
-        }
+        print_queries(console, &record.queries);
+        print_plans(console, &report.plans);
+        print_repeated(console, &report.repeated);
 
         Ok(0)
     }
+}
+
+async fn explain_all(queries: &[Query]) -> laravel::Result<BTreeMap<usize, Vec<String>>> {
+    let mut plans = BTreeMap::new();
+    for (index, query) in queries.iter().enumerate().filter(|(_, query)| query.explainable) {
+        let connection = laravel::db::connection(&query.connection)?;
+        let plan = crate::query_plan::plan(&connection, query)
+            .await
+            .unwrap_or_else(|error| vec![format!("EXPLAIN failed: {error}")]);
+        plans.insert(index, plan);
+    }
+
+    Ok(plans)
+}
+
+fn print_queries(console: &mut Console, queries: &[Query]) {
+    console.table(
+        ["#", "Time", "SQL", "Where", "Flags"],
+        queries.iter().enumerate().map(|(index, query)| {
+            let flags: Vec<&str> = [(query.duplicate, "duplicate"), (query.slow, "slow")]
+                .into_iter()
+                .filter_map(|(on, flag)| on.then_some(flag))
+                .collect();
+            [
+                index.to_string(),
+                format!("{:.2} ms", query.duration_ms),
+                query.sql.clone(),
+                query.origin.clone().unwrap_or_else(|| query.location.clone()),
+                flags.join(", "),
+            ]
+        }),
+    );
+}
+
+fn print_plans(console: &mut Console, plans: &BTreeMap<usize, Vec<String>>) {
+    for (index, plan) in plans {
+        console.line(format!("Plan for query #{index}:"));
+        for line in plan {
+            console.line(format!("  {line}"));
+        }
+    }
+}
+
+fn print_repeated(console: &mut Console, repeated: &[Repeated]) {
+    if repeated.is_empty() {
+        return;
+    }
+
+    console.warn("Repeated query shapes, which may be N+1 queries:");
+    console.table(
+        ["Count", "Total", "SQL"],
+        repeated.iter().map(|shape| {
+            [
+                shape.count.to_string(),
+                format!("{:.2} ms", shape.total_ms),
+                shape.sql.clone(),
+            ]
+        }),
+    );
 }
 
 /// Delete every record that the debugbar stored.
@@ -337,22 +359,6 @@ fn failed(kind: RecordKind, status: u16) -> bool {
     match kind {
         RecordKind::Request => status >= 500,
         RecordKind::Command | RecordKind::Job => status != 0,
-    }
-}
-
-fn parse_kind(kind: &str) -> RecordKind {
-    match kind {
-        "command" => RecordKind::Command,
-        "job" => RecordKind::Job,
-        _ => RecordKind::Request,
-    }
-}
-
-fn kind_name(kind: RecordKind) -> &'static str {
-    match kind {
-        RecordKind::Request => "request",
-        RecordKind::Command => "command",
-        RecordKind::Job => "job",
     }
 }
 
