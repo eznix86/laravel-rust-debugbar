@@ -59,6 +59,19 @@ async fn an_annotation_without_a_stored_record_names_no_request(app: Application
 }
 
 #[laravel::test(app = create)]
+async fn a_saved_annotation_keeps_the_element_the_selector_and_the_component_it_was_sent_with(app: Application) {
+    let component = json!({ "framework": "vue", "name": "Card", "file": "resources/js/Card.vue" });
+
+    let saved = annotate(&app, json!({ "component": component })).await;
+
+    assert_eq!(saved["selector"], "main > form > button:nth-of-type(2)");
+    assert_eq!(saved["path"], "/users");
+    assert_eq!(saved["element"]["tag"], "button");
+    assert_eq!(saved["element"]["text"], "Save");
+    assert_eq!(saved["component"], component);
+}
+
+#[laravel::test(app = create)]
 async fn the_server_chooses_the_id_the_status_and_the_time(app: Application) {
     let annotation = annotate(&app, json!({ "id": 7, "status": "resolved", "created_ms": 1 })).await;
 

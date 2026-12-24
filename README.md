@@ -197,15 +197,9 @@ impl debugbar::Collector for SlowRequests {
 debugbar::add_collector(SlowRequests);
 ```
 
-## Browser tests
+## The interface
 
-The annotation picker, its markers and the framework adapters have end-to-end tests that drive a headless Chrome:
-
-```shell
-cargo test --features browser-tests --test browser
-```
-
-They find Chrome on their own. Set `CHROME_PATH` to use another browser.
+The bar comes from [laravel-debugbar-ui](https://github.com/eznix86/laravel-debugbar-ui). It is one file, `resources/assets/debugbar.js`, with its styles inside. To update it, run `scripts/update-ui <version>`, for example `scripts/update-ui v0.1.0`. The script checks the download against its checksum and writes the version to `resources/ui-version`.
 
 ## Limits
 

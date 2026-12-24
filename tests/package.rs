@@ -11,8 +11,16 @@ async fn an_html_page_gets_the_bar_injected_before_the_closing_body_tag(app: App
     response
         .assert_ok()
         .assert_see("/vendor/debugbar/debugbar.js")
+        .assert_see(r#""language":"rust""#)
+        .assert_dont_see("<link")
         .assert_see(r#""editor":"vscode","root":"#);
     assert!(response.text().ends_with("</body></html>"));
+}
+
+#[laravel::test(app = create)]
+async fn the_bar_is_one_script_and_its_stylesheet_is_gone(app: Application) {
+    app.get("/vendor/debugbar/debugbar.js").await.assert_ok();
+    app.get("/vendor/debugbar/debugbar.css").await.assert_not_found();
 }
 
 #[laravel::test(app = create)]
