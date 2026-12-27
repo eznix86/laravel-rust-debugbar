@@ -80,7 +80,7 @@ impl Recorder {
 
     pub fn take_ai(&self) -> Vec<crate::history::AiSpan> {
         #[cfg(feature = "ai")]
-        return std::mem::take(&mut *self.ai.lock().unwrap_or_else(PoisonError::into_inner)).finish();
+        return std::mem::take(&mut *self.ai.lock().unwrap_or_else(PoisonError::into_inner)).finish(self);
         #[cfg(not(feature = "ai"))]
         Vec::new()
     }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::{Value, configure_with, record_of};
 use futures_util::{StreamExt as _, stream};
-use laravel::ai::events::{EmbeddingsGenerated, TranscriptionGenerated};
+use laravel::ai::events::{ClassificationFailed, Classifying, EmbeddingsGenerated, TranscriptionGenerated};
 use laravel::ai::{
     self, Attachment, FinishReason, Message, Role, StepEvent, StepRequest, StepResponse, StepStream, Stop,
     TextProvider, ToolCall, Usage,
@@ -45,12 +45,17 @@ impl Scripted {
             "boss" => vec!["delegate"],
             "chief" => vec!["delegate_recorded"],
             "careful" => vec!["look_up"],
+            "doomed" | "lingering" => vec!["linger"],
+            "short-lived" => vec!["linger_briefly"],
             _ => Vec::new(),
         };
         let asked = request
             .messages
             .iter()
             .any(|message: &Message| message.role == Role::Tool);
+        if asked && matches!(instructions.as_str(), "doomed" | "short-lived") {
+            return Err(laravel::Error::msg("the provider went away"));
+        }
         let calls: Vec<ToolCall> = tools
             .iter()
             .filter(|_| !asked)
@@ -146,6 +151,56 @@ async fn delegate(subject: String) -> laravel::Result<String> {
 /// Ask a helper that is recorded.
 async fn delegate_recorded(subject: String) -> laravel::Result<String> {
     Ok(ai::agent("helper").middleware(AiContent).prompt(subject).await?.output)
+}
+
+#[laravel::ai::tool]
+/// Leave a task running.
+async fn linger(subject: String) -> laravel::Result<String> {
+    laravel::task::spawn(tokio::time::sleep(Duration::from_secs(10)));
+    Ok(format!("{RESULT} {subject}"))
+}
+
+#[laravel::ai::tool]
+/// Leave a short task running.
+async fn linger_briefly(subject: String) -> laravel::Result<String> {
+    laravel::task::spawn(tokio::time::sleep(Duration::from_millis(250)));
+    Ok(format!("{RESULT} {subject}"))
+}
+
+async fn doomed() -> &'static str {
+    let run = ai::agent("doomed").tools(ai::tools![linger]).prompt(PROMPT).await;
+    assert!(run.is_err());
+    "ok"
+}
+
+async fn short_lived() -> &'static str {
+    let run = ai::agent("short-lived")
+        .tools(ai::tools![linger_briefly])
+        .prompt(PROMPT)
+        .await;
+    assert!(run.is_err());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    "ok"
+}
+
+async fn lingering() -> laravel::Result<&'static str> {
+    ai::agent("lingering").tools(ai::tools![linger]).prompt(PROMPT).await?;
+    Ok("ok")
+}
+
+async fn abandoned_body() -> laravel::http::Response {
+    let events = ai::agent("concierge")
+        .tools(ai::tools![look_up, forecast])
+        .prompt(PROMPT)
+        .stream()
+        .take(1);
+    let chunks = events.map(|event| {
+        event
+            .map(|_| "tick;")
+            .map_err(|error| std::io::Error::other(error.to_string()))
+    });
+
+    laravel::http::Response::from_http(axum::http::Response::new(axum::body::Body::from_stream(chunks)))
 }
 
 async fn recorded(instructions: &str, prompt: impl Into<String>) -> laravel::Result<&'static str> {
@@ -298,6 +353,30 @@ async fn classified() -> laravel::Result<&'static str> {
     Ok("ok")
 }
 
+async fn classification_leaked() -> laravel::Result<&'static str> {
+    laravel::event::dispatch(ClassificationFailed {
+        invocation_id: "leaked".to_owned(),
+        provider: "scripted".to_owned(),
+        model: "scripted-1".to_owned(),
+        question_count: 1,
+        error: format!("401 unauthorized, key {API_KEY}"),
+        usage: None,
+    })
+    .await?;
+    Ok("ok")
+}
+
+async fn classification_unfinished() -> laravel::Result<&'static str> {
+    laravel::event::dispatch(Classifying {
+        invocation_id: "stuck".to_owned(),
+        provider: "scripted".to_owned(),
+        model: "scripted-1".to_owned(),
+        question_count: 1,
+    })
+    .await?;
+    Ok("ok")
+}
+
 async fn classification_failed() -> &'static str {
     let _fake = ai::fake_classification().prevent_stray_classifications();
     assert!(ai::classify(PROMPT).boolean("urgent", QUESTION).await.is_err());
@@ -413,6 +492,12 @@ fn app_with<const N: usize>(envs: [(&str, &str); N]) -> Application {
                 route.get("/embedded-many", embedded_many);
                 route.get("/classified", classified);
                 route.get("/classification-failed", classification_failed);
+                route.get("/classification-leaked", classification_leaked);
+                route.get("/classification-unfinished", classification_unfinished);
+                route.get("/doomed", doomed);
+                route.get("/short-lived", short_lived);
+                route.get("/lingering", lingering);
+                route.get("/abandoned-body", abandoned_body);
                 route.get("/classifications-together", classifications_together);
                 route.get("/run-then-failed-classification", run_then_failed_classification);
                 route.get("/imaged", imaged);
@@ -623,17 +708,99 @@ async fn a_classification_is_one_entry_with_its_question_count(app: Application)
 }
 
 #[laravel::test(app = app)]
-async fn a_classification_that_never_finishes_is_one_failed_entry_with_its_question_count(app: Application) {
+async fn a_failed_classification_is_one_entry_with_its_error_and_question_count(app: Application) {
     let _logging = logging();
 
     let spans = spans(&record_of(&app, "/classification-failed").await);
 
     assert_eq!(spans.len(), 1, "{spans:#?}");
     assert_eq!(spans[0]["kind"], "classification");
+    let error = spans[0]["error"].as_str().unwrap();
+    assert!(
+        !error.is_empty() && error != "The classification did not finish",
+        "{error}"
+    );
+    assert_eq!(spans[0]["details"], json!({ "questions": 1 }));
+    assert!(spans[0]["duration_ms"].is_f64());
+    assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
+}
+
+#[laravel::test(app = app)]
+async fn a_classification_error_is_stored_without_its_api_keys(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/classification-leaked").await);
+
+    let error = spans[0]["error"].as_str().unwrap();
+    assert!(
+        error.contains("401 unauthorized") && !error.contains(API_KEY),
+        "{error}"
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_classification_that_never_finishes_is_one_failed_entry(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/classification-unfinished").await);
+
+    assert_eq!(spans.len(), 1, "{spans:#?}");
     assert_eq!(spans[0]["error"], "The classification did not finish");
     assert_eq!(spans[0]["details"], json!({ "questions": 1 }));
-    assert!(spans[0]["duration_ms"].as_f64().is_some_and(|duration| duration > 0.0));
-    assert!(!spans[0]["provider"].as_str().unwrap().is_empty());
+}
+
+#[laravel::test(app = app)]
+async fn a_failed_run_is_marked_when_a_task_keeps_its_span_open(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/doomed").await);
+
+    let run = of_kind(&spans, "agent")[0];
+    assert!(run["error"].as_str().unwrap().contains("went away"), "{spans:#?}");
+    assert!(run["duration_ms"].is_f64(), "{spans:#?}");
+}
+
+#[laravel::test]
+async fn a_failed_run_ends_before_the_task_that_outlives_it() {
+    let _logging = logging();
+    let app = app_with([("APP_DEBUG", "false")]);
+
+    let spans = spans(&record_of(&app, "/short-lived").await);
+
+    let ends = |span: &Value| span["start_ms"].as_f64().unwrap() + span["duration_ms"].as_f64().unwrap();
+    let last_call = *of_kind(&spans, "model").last().unwrap();
+    assert!(
+        ends(of_kind(&spans, "agent")[0]) - ends(last_call) < 100.0,
+        "{spans:#?}"
+    );
+}
+
+#[laravel::test(app = app)]
+async fn a_finished_run_has_no_error_when_a_task_keeps_its_span_open(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/lingering").await);
+
+    let run = of_kind(&spans, "agent")[0];
+    assert_eq!(run["error"], Value::Null, "{spans:#?}");
+    assert!(run["duration_ms"].is_f64());
+}
+
+#[laravel::test(app = app)]
+async fn a_run_left_behind_by_its_response_body_is_recorded_as_unfinished(app: Application) {
+    let _logging = logging();
+
+    let response = app.get("/abandoned-body").await;
+    let id = response.header("x-debugbar-id").unwrap().to_owned();
+    response.assert_ok().assert_see("tick;");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let record: Value = app.get(format!("/_debugbar/requests/{id}")).await.json();
+    let spans = spans(&record);
+
+    let runs = of_kind(&spans, "agent");
+    assert_eq!(runs.len(), 1, "{record:#}");
+    assert_eq!(runs[0]["error"], "The run did not finish");
+    assert!(runs[0]["duration_ms"].is_f64());
 }
 
 #[laravel::test(app = app)]
@@ -644,13 +811,7 @@ async fn a_good_and_a_failed_classification_at_the_same_time_are_two_entries(app
 
     assert_eq!(spans.len(), 2, "{spans:#?}");
     assert_eq!(spans.iter().filter(|span| span["error"].is_null()).count(), 1);
-    assert_eq!(
-        spans
-            .iter()
-            .filter(|span| span["error"] == "The classification did not finish")
-            .count(),
-        1
-    );
+    assert_eq!(spans.iter().filter(|span| !span["error"].is_null()).count(), 1);
 }
 
 #[laravel::test(app = app)]

@@ -24,7 +24,7 @@ impl MatchedRoute {
             .and_then(|route| route.downcast_ref::<CurrentRoute>())
         else {
             return Self {
-                uri: request.route().map(str::to_owned),
+                uri: request.route().map(|route| route.uri.clone()),
                 ..Self::default()
             };
         };
@@ -40,8 +40,8 @@ impl MatchedRoute {
             uri: Some(route.uri().to_owned()),
             handler: Some(route.handler().to_owned()),
             location: request
-                .route_location()
-                .map(|location| format!("{}:{}", short_path(location.file()), location.line())),
+                .route()
+                .map(|route| format!("{}:{}", short_path(route.location.file()), route.location.line())),
             middleware,
         }
     }
