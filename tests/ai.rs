@@ -7,7 +7,7 @@ use common::{Value, configure_with, record_of};
 use futures_util::{StreamExt as _, stream};
 use laravel::ai::events::{ClassificationFailed, Classifying, EmbeddingsGenerated, TranscriptionGenerated};
 use laravel::ai::{
-    self, Attachment, FinishReason, Message, Role, StepEvent, StepRequest, StepResponse, StepStream, Stop,
+    self, Attachment, FinishReason, Message, Role, Schema, StepEvent, StepRequest, StepResponse, StepStream, Stop,
     TextProvider, ToolCall, Usage,
 };
 use laravel::config::ai::{Ai, ProviderConfig};
@@ -38,6 +38,9 @@ impl Scripted {
             return Err(laravel::Error::msg(format!(
                 "401 unauthorized, key {API_KEY} and sk-live-abcdefgh1234 rejected"
             )));
+        }
+        if instructions == "graded" {
+            return Ok(Self::graded(request));
         }
         let tools: Vec<&str> = match instructions.as_str() {
             "concierge" => vec!["look_up", "forecast"],
@@ -100,6 +103,44 @@ impl Scripted {
             ..StepResponse::default()
         })
     }
+}
+
+impl Scripted {
+    fn graded(request: &StepRequest) -> StepResponse {
+        let tool_ran = request.messages.iter().any(|message| message.role == Role::Tool);
+        let corrected = request
+            .messages
+            .iter()
+            .any(|message| format!("{message:?}").contains("did not match"));
+        let (text, finish_reason, tool_calls) = match (tool_ran, corrected) {
+            (false, false) => ("no grade yet", FinishReason::Stop, Vec::new()),
+            (false, true) => (
+                "",
+                FinishReason::ToolCalls,
+                vec![ToolCall {
+                    id: "call_look_up".to_owned(),
+                    name: "look_up".to_owned(),
+                    arguments: json!({ "subject": ARGUMENT }),
+                    result_id: None,
+                }],
+            ),
+            (true, _) => (r#"{"score":7}"#, FinishReason::Stop, Vec::new()),
+        };
+
+        StepResponse {
+            text: text.to_owned(),
+            finish_reason,
+            tool_calls,
+            provider: request.provider.clone(),
+            model: request.model.clone(),
+            ..StepResponse::default()
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, Schema)]
+struct Grade {
+    score: u8,
 }
 
 impl TextProvider for Scripted {
@@ -258,6 +299,16 @@ async fn recorded_attached() -> laravel::Result<&'static str> {
     ai::agent("plain")
         .middleware(AiContent)
         .attach(Attachment::from_bytes("IMAGE-BYTES", "image/png"))
+        .prompt(PROMPT)
+        .await?;
+    Ok("ok")
+}
+
+async fn recorded_graded() -> laravel::Result<&'static str> {
+    ai::agent("graded")
+        .middleware(AiContent)
+        .output::<Grade>()
+        .tools(ai::tools![look_up])
         .prompt(PROMPT)
         .await?;
     Ok("ok")
@@ -482,6 +533,7 @@ fn app_with<const N: usize>(envs: [(&str, &str); N]) -> Application {
                 route.get("/recorded-long", recorded_long);
                 route.get("/recorded-attached", recorded_attached);
                 route.get("/recorded-streamed", recorded_streamed);
+                route.get("/recorded-graded", recorded_graded);
                 route.get("/two-runs", two_runs);
                 route.get("/clumsy", clumsy);
                 route.get("/broken", broken);
@@ -1140,6 +1192,19 @@ async fn a_tool_whose_run_ends_before_another_model_call_has_no_result(app: Appl
     let content = &tool(&spans, "look_up")["content"];
     assert_eq!(labels(&content["input"]), ["Arguments"]);
     assert_eq!(content["output"], json!([]));
+}
+
+#[laravel::test(app = app)]
+async fn a_tool_called_while_correcting_the_output_records_its_result(app: Application) {
+    let _logging = logging();
+
+    let spans = spans(&record_of(&app, "/recorded-graded").await);
+
+    assert_eq!(
+        entry(&tool(&spans, "look_up")["content"]["output"], "Result"),
+        &json!(format!("{RESULT} {ARGUMENT}"))
+    );
+    assert_eq!(labels(&models(&spans)[2]["content"]["input"]), ["Tool result: look_up"]);
 }
 
 #[laravel::test(app = app)]
