@@ -241,7 +241,7 @@ Needs the `ai` cargo feature.
 
 | Feature | Status | Side | Note |
 | --- | --- | --- | --- |
-| Framework version, environment, locale | partial | S | `environment`: version, app name, env, debug, URL; no locale in config |
+| Framework version, environment, locale | done | S | `environment`: version, app name, env, debug, URL, app locale, request locale |
 | Config values, masked | done | S | `DEBUGBAR_COLLECT_CONFIG`, `GET {prefix}/config` |
 | Peak memory | done | S | `memory_request_peak_bytes` with `CountingAllocator`, else the process peak |
 

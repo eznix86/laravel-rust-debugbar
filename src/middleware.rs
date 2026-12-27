@@ -8,6 +8,7 @@ use axum::http::HeaderMap;
 use axum::http::response::Parts;
 use laravel::http::{HeaderValue, Middleware, Next, Request, Response, header};
 use laravel::session::Session;
+use laravel_http::context::Internals as _;
 use laravel_http::view::RenderedView;
 use serde_json::{Map, Value, json};
 
@@ -227,6 +228,8 @@ impl CollectRequests {
             "environment": config.app.env.as_str(),
             "debug": config.app.debug,
             "url": config.app.url.to_string(),
+            "locale": config.app.locale,
+            "request_locale": laravel::lang::locale(),
         })
     }
 
@@ -471,6 +474,9 @@ fn store_at_end(
     Body::new(OnEnd::new(body, move || {
         record.duration_ms = milliseconds(recorder.elapsed());
         record.ai = recorder.take_ai();
+        if let (Some(app), Some(environment)) = (app.clone(), record.environment.as_mut()) {
+            environment["request_locale"] = app.sync_scope(laravel::lang::locale).into();
+        }
         store_soon(app, history, record, collected);
     }))
 }
