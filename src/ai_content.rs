@@ -123,9 +123,19 @@ fn entry(label: &str, value: Value) -> AiEntry {
     }
 }
 
+fn first_unshown(messages: &[Message], shown: usize) -> usize {
+    if shown <= messages.len() {
+        return shown;
+    }
+    messages
+        .iter()
+        .rposition(|message| matches!(message.role, Role::Assistant))
+        .map_or(0, |last_answer| last_answer + 1)
+}
+
 fn read_input(cleaner: &Cleaner, step: &PendingStep, shown: Shown, trace: &mut AiTrace) {
     let number = step.number as u64;
-    let earlier = shown.messages.min(step.messages.len());
+    let earlier = first_unshown(&step.messages, shown.messages);
     let mut input = Vec::new();
     if !shown.instructions
         && let Some(instructions) = step.instructions.as_deref().filter(|text| !text.is_empty())
