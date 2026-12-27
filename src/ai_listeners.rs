@@ -1,9 +1,9 @@
 use laravel::ai::Usage;
 use laravel::ai::events::{
-    AgentFailedOver, AgentPrompted, AudioFailed, AudioGenerated, Classified, Classifying, EmbeddingsFailed,
-    EmbeddingsGenerated, GeneratingAudio, GeneratingEmbeddings, GeneratingImage, GeneratingTranscription, ImageFailed,
-    ImageGenerated, StepCompleted, StepFailed, ToolApprovalRequested, ToolFailed, ToolInvoked, TranscriptionFailed,
-    TranscriptionGenerated,
+    AgentFailedOver, AgentPrompted, AudioFailed, AudioGenerated, ClassificationFailed, Classified, Classifying,
+    EmbeddingsFailed, EmbeddingsGenerated, GeneratingAudio, GeneratingEmbeddings, GeneratingImage,
+    GeneratingTranscription, ImageFailed, ImageGenerated, StepCompleted, StepFailed, ToolApprovalRequested, ToolFailed,
+    ToolInvoked, TranscriptionFailed, TranscriptionGenerated,
 };
 use laravel::config::ai::{Ai, ProviderConfig};
 use laravel::event::{Dispatcher, Event};
@@ -392,6 +392,23 @@ pub fn listen(events: &mut Dispatcher) {
                     model: event.model.clone(),
                     usage: usage(&event.usage),
                     error: None,
+                    details: questions(event.question_count),
+                },
+            );
+        });
+    });
+    events.listen_at_dispatch(|event: Event<ClassificationFailed>| async move {
+        let error = clean(&event.error);
+        trace(|recorder, trace| {
+            trace.media_finished(
+                recorder,
+                Media {
+                    invocation_id: event.invocation_id.clone(),
+                    kind: AiKind::Classification,
+                    provider: event.provider.clone(),
+                    model: event.model.clone(),
+                    usage: event.usage.as_ref().and_then(usage),
+                    error: Some(error),
                     details: questions(event.question_count),
                 },
             );

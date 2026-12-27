@@ -16,6 +16,18 @@ async fn on(driver: &'static str, server: &'static str) -> Application {
         })
         .create();
     app.scope(async || {
+        let version: String = laravel::db::connection("server")
+            .unwrap()
+            .query("select version()")
+            .scalar()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            version.contains("MariaDB"),
+            driver == "mariadb",
+            "the {driver} test is connected to version {version}"
+        );
         laravel::db::connection("server")
             .unwrap()
             .query("create database if not exists debugbar_test")
@@ -60,9 +72,9 @@ async fn a_bound_select_is_explained_and_run(app: Application) -> Vec<String> {
 }
 
 #[laravel::test]
-#[ignore = "needs MySQL on 127.0.0.1:3306"]
+#[ignore = "needs MySQL on 127.0.0.1:3307"]
 async fn mysql_queries_can_be_explained_and_run() {
-    let plan = a_bound_select_is_explained_and_run(on("mysql", "mysql://root@127.0.0.1:3306").await).await;
+    let plan = a_bound_select_is_explained_and_run(on("mysql", "mysql://root@127.0.0.1:3307").await).await;
 
     assert!(plan[0].contains("1 for each hidden value"));
     assert!(
@@ -72,9 +84,9 @@ async fn mysql_queries_can_be_explained_and_run() {
 }
 
 #[laravel::test]
-#[ignore = "needs MariaDB on 127.0.0.1:3307"]
+#[ignore = "needs MariaDB on 127.0.0.1:3306"]
 async fn mariadb_queries_can_be_explained_and_run() {
-    let plan = a_bound_select_is_explained_and_run(on("mariadb", "mariadb://root@127.0.0.1:3307").await).await;
+    let plan = a_bound_select_is_explained_and_run(on("mariadb", "mariadb://root@127.0.0.1:3306").await).await;
 
     assert!(plan[0].contains("1 for each hidden value"));
     assert!(

@@ -70,7 +70,8 @@ enum What {
 struct Open {
     key: u64,
     started: Instant,
-    exited: bool,
+    closed: bool,
+    last_exit: Option<Instant>,
     entry: Option<usize>,
     what: What,
 }
@@ -211,7 +212,7 @@ impl AiTrace {
     fn unclaimed_prompt(&self, agent: &str) -> Option<usize> {
         self.open.iter().position(|open| {
             open.entry.is_none()
-                && !open.exited
+                && !open.closed
                 && matches!(&open.what, What::Prompt { agent: name, .. } if name == agent)
         })
     }
@@ -219,7 +220,7 @@ impl AiTrace {
     fn claim(&mut self, recorder: &Recorder, invocation_id: &str, agent: &str) -> usize {
         if let Some(run) = self.runs.get(invocation_id) {
             let (entry, prompt) = (run.entry, run.prompt);
-            let running = self.open.iter().any(|open| Some(open.key) == prompt && !open.exited);
+            let running = self.open.iter().any(|open| Some(open.key) == prompt && !open.closed);
             if !running && let Some(position) = self.unclaimed_prompt(agent) {
                 self.open[position].entry = Some(entry);
                 let key = self.open[position].key;
@@ -289,7 +290,7 @@ impl AiTrace {
                     number,
                     model,
                     prompt: parent,
-                } if *number == step.number && open.entry.is_none() && !open.exited => {
+                } if *number == step.number && open.entry.is_none() && !open.closed => {
                     Some((position, (*parent != prompt, *model != step.model)))
                 }
                 _ => None,
@@ -486,13 +487,6 @@ impl AiTrace {
         }
     }
 
-    fn closed(&mut self, key: u64) {
-        let now = Instant::now();
-        for pending in self.media.values_mut().filter(|pending| pending.span == Some(key)) {
-            pending.duration_ms = Some(since(pending.at, now));
-        }
-    }
-
     pub fn media_finished(&mut self, recorder: &Recorder, media: Media) {
         let now = Instant::now();
         let started = self.media.remove(&media.invocation_id);
@@ -524,7 +518,8 @@ impl AiTrace {
         self.open.push(Open {
             key,
             started: Instant::now(),
-            exited: false,
+            closed: false,
+            last_exit: None,
             entry: None,
             what,
         });
@@ -536,13 +531,27 @@ impl AiTrace {
             .any(|open| open.key == key && open.entry.is_none() && matches!(open.what, What::Tool { .. }))
     }
 
-    fn exited(&mut self, recorder: &Recorder, key: u64) {
+    fn closed(&mut self, recorder: &Recorder, key: u64) {
         let now = Instant::now();
+        for pending in self.media.values_mut().filter(|pending| pending.span == Some(key)) {
+            pending.duration_ms = Some(since(pending.at, now));
+        }
         let Some(position) = self.open.iter().position(|open| open.key == key) else {
             return;
         };
-        self.open[position].exited = true;
+        self.open[position].closed = true;
+        self.end_run(recorder, position);
+    }
+
+    fn exited(&mut self, key: u64) {
+        if let Some(open) = self.open.iter_mut().find(|open| open.key == key) {
+            open.last_exit = Some(Instant::now());
+        }
+    }
+
+    fn end_run(&mut self, recorder: &Recorder, position: usize) {
         let open = &self.open[position];
+        let ended = open.last_exit.unwrap_or_else(Instant::now);
         let What::Prompt {
             agent,
             provider,
@@ -561,7 +570,7 @@ impl AiTrace {
                 model.clone(),
                 recorder.since_start(open.started),
             );
-            run.duration_ms = Some(since(open.started, now));
+            run.duration_ms = Some(since(open.started, ended));
             run.error = Some(UNFINISHED.to_owned());
             let parent = tool.map(Parent::Tool);
             let entry = self.push(run, parent);
@@ -585,7 +594,7 @@ impl AiTrace {
                 .then(|| child.span.error.clone())
                 .flatten()
         });
-        let ended = recorder.since_start(now);
+        let ended = recorder.since_start(ended);
         let run = &mut self.entries[entry].span;
         run.duration_ms = Some((ended - run.start_ms).max(0.0));
         if !resumed_without_a_step {
@@ -614,7 +623,12 @@ impl AiTrace {
         }
     }
 
-    pub fn finish(mut self) -> Vec<AiSpan> {
+    pub fn finish(mut self, recorder: &Recorder) -> Vec<AiSpan> {
+        for position in 0..self.open.len() {
+            if !self.open[position].closed {
+                self.end_run(recorder, position);
+            }
+        }
         self.unfinished_classifications();
         let tools: HashMap<u64, usize> = self
             .open
@@ -732,7 +746,7 @@ pub fn span_exited<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(id: &Id, co
         .get::<Mark>()
         .map(|mark| (mark.recorder.clone(), mark.key));
     if let Some((recorder, key)) = mark {
-        recorder.trace_ai(|recorder, trace| trace.exited(recorder, key));
+        recorder.trace_ai(|_, trace| trace.exited(key));
     }
 }
 
@@ -745,6 +759,6 @@ pub fn span_closed<S: Subscriber + for<'lookup> LookupSpan<'lookup>>(id: &Id, co
         .get::<Mark>()
         .map(|mark| (mark.recorder.clone(), mark.key));
     if let Some((recorder, key)) = mark {
-        recorder.trace_ai(|_, trace| trace.closed(key));
+        recorder.trace_ai(|recorder, trace| trace.closed(recorder, key));
     }
 }
