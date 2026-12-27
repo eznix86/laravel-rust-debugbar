@@ -188,6 +188,7 @@ pub async fn notify() -> laravel::Result<&'static str> {
 pub fn extra_routes(route: &mut laravel::routing::Router) {
     route.get("/notify", notify);
     route.get("/api", api);
+    route.get("/failing", failing);
     route.get("/redirect", redirect);
     route.get("/disabled", disabled);
     route.get("/enabled", enabled);
@@ -273,6 +274,10 @@ pub async fn api() -> laravel::Result<Json<Value>> {
     laravel_rust_debugbar::collect("orders", &json!({ "id": 42 }));
 
     Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn failing() -> laravel::Result<&'static str> {
+    Err(laravel::Error::msg("the payment gateway timed out"))
 }
 
 pub async fn redirect() -> Redirect {
