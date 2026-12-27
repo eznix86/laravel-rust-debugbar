@@ -4,6 +4,7 @@ mod common;
 use common::*;
 use laravel::http::header;
 use laravel::testing::prelude::*;
+use tracing_subscriber::layer::SubscriberExt;
 
 fn messages(record: &Value) -> &Vec<Value> {
     record["messages"].as_array().unwrap()
@@ -73,6 +74,31 @@ async fn add_error_records_an_exception_with_the_code_around_the_call(app: Appli
             .iter()
             .any(|line| line.as_str().unwrap().contains("add_error"))
     );
+}
+
+#[laravel::test(app = create)]
+async fn a_reported_error_located_by_line_and_column_shows_the_code_at_that_line(app: Application) {
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(laravel_rust_debugbar::MessagesLayer::default()),
+    );
+    let record = record_of(&app, "/failing").await;
+
+    let error = &record["activity"][0];
+    let location = error["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field[0] == "location")
+        .unwrap()[1]
+        .as_str()
+        .unwrap();
+    let mut parts = location.split(':');
+    assert_eq!(parts.next(), Some("tests/common/mod.rs"));
+    let line: u64 = parts.next().unwrap().parse().unwrap();
+    assert!(parts.next().is_some(), "{location}");
+
+    assert_eq!(error["code"]["file"], "tests/common/mod.rs");
+    assert_eq!(error["code"]["line"], line);
 }
 
 #[laravel::test(app = create)]

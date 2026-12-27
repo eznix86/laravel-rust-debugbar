@@ -151,15 +151,18 @@ pub fn disable() {
     }
 }
 
+fn file_and_line(location: &str) -> Option<(&str, usize)> {
+    let (rest, last) = location.rsplit_once(':')?;
+    let last = last.parse().ok()?;
+    let before_column = rest
+        .rsplit_once(':')
+        .and_then(|(file, line)| Some((file, line.parse().ok()?)));
+
+    Some(before_column.unwrap_or((rest, last)))
+}
+
 pub fn snippet(location: &str) -> Option<CodeSnippet> {
-    let (file, line) = location.rsplit_once(':')?;
-    let (file, line) = match line.parse::<usize>() {
-        Ok(line) => (file, line),
-        Err(_) => {
-            let (file, line) = file.rsplit_once(':')?;
-            (file, line.parse().ok()?)
-        }
-    };
+    let (file, line) = file_and_line(location)?;
     let root = std::env::current_dir().ok()?;
     let path = if Path::new(file).is_absolute() {
         Path::new(file).to_path_buf()
@@ -201,4 +204,17 @@ fn caller(location: &Location<'_>) -> String {
         .unwrap_or_else(|| location.file().to_owned());
 
     format!("{}:{}", short_path(&file), location.line())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_and_line;
+
+    #[test]
+    fn a_location_is_read_as_its_file_and_line_with_or_without_a_column() {
+        assert_eq!(file_and_line("src/probe.rs:8:5"), Some(("src/probe.rs", 8)));
+        assert_eq!(file_and_line("src/probe.rs:8"), Some(("src/probe.rs", 8)));
+        assert_eq!(file_and_line("C:/app/probe.rs:8"), Some(("C:/app/probe.rs", 8)));
+        assert_eq!(file_and_line("src/probe.rs"), None);
+    }
 }
