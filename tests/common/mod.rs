@@ -95,6 +95,41 @@ pub async fn inertia_page() -> impl IntoResponse {
     )
 }
 
+pub async fn redirect_with_token(session: Session) -> impl IntoResponse {
+    session.put("url.intended", "http://localhost/admin?token=abc");
+    session.put("_previous.url", "http://localhost/cart?token=abc&tab=1");
+
+    (
+        laravel::http::StatusCode::FOUND,
+        [(header::LOCATION, "/page?token=abc&tab=1#top")],
+    )
+}
+
+pub const TWO_FACTOR_SECRETS: [&str; 4] = ["JBSWY3DPEHPK3PXP", "<svg>qr</svg>", "rec-1111", "7|plain"];
+
+pub fn two_factor_props() -> serde_json::Value {
+    let [key, qr_code, recovery_code, token] = TWO_FACTOR_SECRETS;
+
+    json!({
+        "setup": { "qrCode": qr_code, "key": key },
+        "recoveryCodes": [recovery_code],
+        "token": token,
+        "team": "blue",
+    })
+}
+
+pub async fn two_factor() -> impl IntoResponse {
+    let page = json!({ "component": "Settings/TwoFactor", "props": two_factor_props() });
+
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        format!(
+            r#"<html><body><script data-page="app" type="application/json">{}</script></body></html>"#,
+            page.to_string().replace('/', "\\/")
+        ),
+    )
+}
+
 pub async fn insert() -> laravel::Result<&'static str> {
     let connection = laravel::db::default_connection()?;
     connection
@@ -164,6 +199,8 @@ pub fn extra_routes(route: &mut laravel::routing::Router) {
     route.get("/allocate", allocate);
     route.post("/everything", everything);
     route.get("/logged", logged);
+    route.get("/two-factor", two_factor);
+    route.get("/redirect-with-token", redirect_with_token);
 }
 
 pub async fn logged() -> laravel::Result<&'static str> {
@@ -272,5 +309,6 @@ pub async fn session(session: Session) -> &'static str {
     session.put("password_hash_web", "$2y$10$abc");
     session.put("_previous", json!({ "url": "http://localhost/cart" }));
     session.put("profile", json!({ "name": "Ada", "api_key": "k-123" }));
+    session.put("auth.two_factor_setup", json!({ "account": "ada@example.com" }));
     "stored"
 }

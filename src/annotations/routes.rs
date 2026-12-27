@@ -7,6 +7,7 @@ use laravel::validation::{Sometimes, ValidatesRequest};
 use super::{Annotation, AnnotationStatus, AnnotationStore, Component, Element, markdown, pending, relative_file};
 use crate::config::DebugbarConfig;
 use crate::history::{History, now_ms};
+use crate::middleware::mask_url;
 
 #[laravel::query]
 pub struct Format {
@@ -77,13 +78,14 @@ pub async fn store(
 ) -> laravel::Result<Created<Annotation>> {
     let store = store_of(&history)?;
     let root = crate::root();
+    let settings = laravel::config().section::<DebugbarConfig>().clone();
     let mut annotation = Annotation {
         id: history.next_id(),
         status: AnnotationStatus::Pending,
         created_ms: now_ms(),
         resolved_ms: None,
         note: input.note.trim().to_owned(),
-        url: input.url,
+        url: mask_url(&input.url, &settings),
         path: input.path,
         selector: input.selector.trim().to_owned(),
         element: input.element,
