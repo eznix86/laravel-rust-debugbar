@@ -9,15 +9,31 @@ pub const ALWAYS_MASKED: [&str; 6] = [
     "x-csrf-token",
 ];
 
-const MASKED_FIELDS: [&str; 6] = [
+const MASKED_FIELDS: [&str; 22] = [
     "password",
     "password_confirmation",
+    "current_password",
     "token",
     "_token",
     "secret",
     "api_key",
+    "code",
+    "setup",
+    "qrCode",
+    "qr_code",
+    "recoveryCodes",
+    "recovery_codes",
+    "two_factor",
+    "plain_text_token",
+    "plainTextToken",
+    "otpauth_url",
+    "otpauthUrl",
+    "qr_code_svg",
+    "qrCodeSvg",
+    "setup_key",
+    "setupKey",
 ];
-const SESSION_SECRETS: [&str; 5] = ["password", "token", "secret", "api_key", "credentials"];
+const SESSION_SECRETS: [&str; 6] = ["password", "token", "secret", "api_key", "credentials", "two_factor"];
 
 #[derive(Debug, Clone, Section)]
 pub struct DebugbarConfig {

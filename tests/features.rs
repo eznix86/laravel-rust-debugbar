@@ -380,6 +380,145 @@ async fn a_form_body_is_recorded_with_secrets_masked_when_secrets_are_hidden() {
 }
 
 #[laravel::test]
+async fn two_factor_and_access_token_names_are_masked_when_secrets_are_hidden() {
+    let app = configure_with([("DEBUGBAR_HIDE_SECRETS", "true")]).create();
+    let names = [
+        "code",
+        "setup",
+        "QRCODE",
+        "qr_code",
+        "recoveryCodes",
+        "recovery_codes",
+        "two_factor",
+        "plain_text_token",
+        "plainTextToken",
+        "current_password",
+        "otpauth_url",
+        "otpauthUrl",
+        "qr_code_svg",
+        "qrCodeSvg",
+        "setup_key",
+        "setupKey",
+    ];
+    let response = app.post("/form").form(names.map(|name| (name, "value"))).await;
+
+    let record = record_from(&app, &response).await;
+
+    for name in names {
+        assert_eq!(record["request_body"][name], "••••••", "{name}");
+    }
+}
+
+fn header<'a>(record: &'a Value, name: &str) -> &'a str {
+    let headers = record["request_headers"].as_array().unwrap();
+    headers
+        .iter()
+        .chain(record["response_headers"].as_array().unwrap())
+        .find(|header| header[0] == name)
+        .and_then(|header| header[1].as_str())
+        .unwrap()
+}
+
+async fn url_record(app: &Application) -> Value {
+    let response = app
+        .get("/two-factor?page=2&token=abc&Code=123&to%6Ben=def&flag&sort=a%20b")
+        .header("referer", "http://localhost/reset?token=ref-secret&tab=1")
+        .await;
+
+    record_from(app, &response).await
+}
+
+#[laravel::test]
+async fn masked_query_values_are_hidden_in_stored_urls_when_secrets_are_hidden() {
+    let app = configure_with([("DEBUGBAR_HIDE_SECRETS", "true")]).create();
+
+    let record = url_record(&app).await;
+
+    assert_eq!(
+        record["uri"],
+        "/two-factor?page=2&token=••••••&Code=••••••&to%6Ben=••••••&flag&sort=a%20b"
+    );
+    assert_eq!(header(&record, "referer"), "http://localhost/reset?token=••••••&tab=1");
+}
+
+#[laravel::test(app = create)]
+async fn stored_urls_keep_their_query_by_default(app: Application) {
+    let record = url_record(&app).await;
+
+    assert_eq!(
+        record["uri"],
+        "/two-factor?page=2&token=abc&Code=123&to%6Ben=def&flag&sort=a%20b"
+    );
+    assert_eq!(
+        header(&record, "referer"),
+        "http://localhost/reset?token=ref-secret&tab=1"
+    );
+}
+
+#[laravel::test]
+async fn masked_query_values_are_hidden_in_redirects_and_session_urls() {
+    let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true"), ("DEBUGBAR_MASKED", "token")]).create();
+
+    let redirect = record_of(&app, "/redirect-with-token").await;
+
+    assert_eq!(header(&redirect, "location"), "/page?token=••••••&tab=1#top");
+    assert_eq!(
+        redirect["session"]["url"]["intended"],
+        "http://localhost/admin?token=••••••"
+    );
+    assert_eq!(
+        redirect["session"]["_previous"]["url"],
+        "http://localhost/cart?token=••••••&tab=1"
+    );
+}
+
+#[laravel::test]
+async fn masked_query_values_are_hidden_in_annotation_urls() {
+    let app = configure_with([("DEBUGBAR_HIDE_SECRETS", "true")]).create();
+
+    let annotation = app
+        .post("/_debugbar/annotations")
+        .json(json!({ "note": "n", "selector": "main", "url": "http://localhost/reset?token=abc", "path": "/reset" }))
+        .await
+        .assert_created()
+        .json();
+
+    assert_eq!(annotation["url"], "http://localhost/reset?token=••••••");
+}
+
+#[laravel::test]
+async fn two_factor_props_are_masked_and_the_others_kept_when_secrets_are_hidden() {
+    let app = configure_with([("DEBUGBAR_HIDE_SECRETS", "true")]).create();
+
+    let record = record_of(&app, "/two-factor").await;
+
+    assert_eq!(
+        record["inertia_props"],
+        json!({ "setup": "••••••", "recoveryCodes": "••••••", "token": "••••••", "team": "blue" })
+    );
+    for secret in TWO_FACTOR_SECRETS {
+        assert!(!record.to_string().contains(secret), "{secret}");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn two_factor_props_are_shown_in_full_by_default(app: Application) {
+    let record = record_of(&app, "/two-factor").await;
+
+    assert_eq!(record["inertia_props"], two_factor_props());
+}
+
+#[laravel::test]
+async fn a_name_in_the_masked_setting_is_masked_in_the_props_when_secrets_are_shown() {
+    let app = configure_with([("DEBUGBAR_MASKED", "team")]).create();
+
+    let record = record_of(&app, "/two-factor").await;
+
+    assert_eq!(record["inertia_props"]["team"], "••••••");
+    assert_eq!(record["inertia_props"]["setup"], two_factor_props()["setup"]);
+}
+
+#[laravel::test]
 async fn the_session_is_recorded_when_turned_on_with_tokens_masked_when_secrets_are_hidden() {
     let app = configure_with([("DEBUGBAR_COLLECT_SESSION", "true"), ("DEBUGBAR_HIDE_SECRETS", "true")]).create();
 
@@ -401,6 +540,7 @@ async fn session_values_named_like_secrets_are_masked_at_every_depth_when_secret
     assert_eq!(record["session"]["profile"]["api_key"], "••••••");
     assert_eq!(record["session"]["profile"]["name"], "Ada");
     assert_eq!(record["session"]["_previous"]["url"], "http://localhost/cart");
+    assert!(!record["session"].to_string().contains("ada@example.com"));
 }
 
 #[laravel::test]

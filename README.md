@@ -164,7 +164,7 @@ The defaults work for most apps. These are the ones people change first, in `.en
 | `DEBUGBAR_EDITOR` | `vscode` | The editor that file links open. |
 | `DEBUGBAR_SLOW_QUERY_MS` | `100` | Queries at or above this time are marked slow. |
 | `DEBUGBAR_EXCEPT` | empty | Paths that are never recorded, separated by commas. |
-| `DEBUGBAR_HIDE_SECRETS` | `false` | Masks passwords, tokens and cookies. The bar shows them by default. |
+| `DEBUGBAR_HIDE_SECRETS` | `false` | Masks passwords, tokens, two-factor values and cookies, also in Inertia props. The bar shows them by default. |
 
 [docs/settings.md](docs/settings.md) lists every setting, the storages, and how to protect the bar's endpoints.
 

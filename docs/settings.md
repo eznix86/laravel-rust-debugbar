@@ -30,8 +30,8 @@ Set these in `.env`. [Back to the README](../README.md)
 | `DEBUGBAR_COLLECT_CONFIG` | `true` | Lets the bar show the configuration. |
 | `DEBUGBAR_LOG_TAIL` | `true` | Lets the bar show the end of the newest log file. |
 | `DEBUGBAR_LOG_TAIL_LINES` | `124` | How many log lines it shows. |
-| `DEBUGBAR_HIDE_SECRETS` | `false` | Masks passwords, tokens, session cookies and the authorization, cookie and CSRF headers. By default, the bar shows them. API keys in AI calls and secrets in the configuration are always masked. |
-| `DEBUGBAR_MASKED` | empty | Header, cookie, body, session and view data names that are always masked, separated by commas. |
+| `DEBUGBAR_HIDE_SECRETS` | `false` | Masks passwords, tokens, two-factor setup keys, codes and recovery codes, session cookies and the authorization, cookie and CSRF headers, also in Inertia props. It masks every field named `code` or `setup`, and the value of a masked name in the query string of the request URL, the referer and redirect headers, the intended and previous URLs in the session, and annotation URLs. By default, the bar shows them. API keys in AI calls and secrets in the configuration are always masked. |
+| `DEBUGBAR_MASKED` | empty | Header, cookie, body, session, view data, Inertia prop and URL query parameter names that are always masked, separated by commas. |
 | `DEBUGBAR_VIEW_EXCLUDE` | empty | View names to leave out, by prefix. |
 
 ## Queries
@@ -75,4 +75,4 @@ laravel_rust_debugbar::use_route_middleware(RequireAdmin);
 
 ## View data
 
-The page view in the Views tab shows the data the handler passed, with the number of parameters. Names in `DEBUGBAR_MASKED` are masked at every depth, and `DEBUGBAR_HIDE_SECRETS=true` masks passwords and tokens too. Data above 64 KiB is not stored. Markup passed with `with_html` is not part of the data. A view rendered to a string inside the handler has no data.
+The page view in the Views tab shows the data the handler passed, with the number of parameters. Names in `DEBUGBAR_MASKED` are masked at every depth, and `DEBUGBAR_HIDE_SECRETS=true` masks passwords, tokens and two-factor values too. Data above 64 KiB is not stored. Markup passed with `with_html` is not part of the data. A view rendered to a string inside the handler has no data.

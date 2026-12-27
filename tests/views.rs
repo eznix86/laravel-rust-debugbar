@@ -26,6 +26,20 @@ async fn with_data() -> impl IntoResponse {
     )
 }
 
+async fn two_factor_view() -> impl IntoResponse {
+    let [key, qr_code, recovery_code, token] = TWO_FACTOR_SECRETS;
+
+    view(
+        "t::page",
+        data! {
+            setup => json!({ "qrCode": qr_code, "key": key }),
+            recoveryCodes => vec![recovery_code],
+            token => token,
+            title => "Two factor",
+        },
+    )
+}
+
 async fn with_sub_view() -> laravel::Result<impl IntoResponse> {
     let partial = view("t::partial", data! { secret_row => 1 }).render()?;
 
@@ -72,6 +86,7 @@ fn app_with<const N: usize>(envs: [(&str, &str); N]) -> Application {
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/with-data", with_data);
+                route.get("/two-factor-view", two_factor_view);
                 route.get("/with-sub-view", with_sub_view);
                 route.get("/same-name", same_name_twice);
                 route.get("/too-big", too_big);
@@ -130,6 +145,22 @@ async fn sensitive_names_are_masked_at_every_depth_of_the_view_data_when_secrets
     assert_eq!(value["user"]["devices"][0]["name"], "Phone");
     assert_eq!(value["user"]["devices"][0]["password"], "••••••");
     assert!(!value.to_string().contains("hunter2"));
+}
+
+#[laravel::test]
+async fn two_factor_view_data_is_masked_when_secrets_are_hidden() {
+    let _logging = logging(MessagesLayer::default());
+    let app = app_with([("DEBUGBAR_HIDE_SECRETS", "true")]);
+
+    let record = record_of(&app, "/two-factor-view").await;
+
+    assert_eq!(
+        views(&record)[0]["value"],
+        json!({ "setup": "••••••", "recoveryCodes": "••••••", "token": "••••••", "title": "Two factor" })
+    );
+    for secret in TWO_FACTOR_SECRETS {
+        assert!(!record.to_string().contains(secret), "{secret}");
+    }
 }
 
 #[laravel::test]

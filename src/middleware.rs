@@ -23,6 +23,24 @@ use crate::streaming::OnEnd;
 const MASK: &str = "••••••";
 const STACK_COOKIE: &str = "laravel_debugbar_stack";
 const BODY_LIMIT: usize = 64 * 1024;
+const SESSION_URLS: [&str; 2] = ["/url/intended", "/_previous/url"];
+const URL_HEADERS: [&str; 4] = ["referer", "location", "x-inertia-location", "x-inertia-redirect"];
+
+pub(crate) fn mask_url(url: &str, settings: &DebugbarConfig) -> String {
+    let Some((base, rest)) = url.split_once('?') else {
+        return url.to_owned();
+    };
+    let (query, fragment) = rest.split_at(rest.find('#').unwrap_or(rest.len()));
+    let pairs: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((name, _)) if settings.is_masked_field(&decode(name)) => format!("{name}={MASK}"),
+            _ => pair.to_owned(),
+        })
+        .collect();
+
+    format!("{base}?{}{fragment}", pairs.join("&"))
+}
 
 pub(crate) fn mask_keys(value: Value, settings: &DebugbarConfig) -> Value {
     match value {
@@ -71,6 +89,8 @@ impl CollectRequests {
             .map(|(name, value)| {
                 let value = if self.settings.is_masked(name.as_str()) {
                     MASK.to_owned()
+                } else if URL_HEADERS.contains(&name.as_str()) {
+                    mask_url(&String::from_utf8_lossy(value.as_bytes()), &self.settings)
                 } else {
                     String::from_utf8_lossy(value.as_bytes()).into_owned()
                 };
@@ -289,10 +309,13 @@ impl CollectRequests {
 
         Incoming {
             method: request.method().to_string(),
-            uri: request
-                .uri()
-                .path_and_query()
-                .map_or_else(|| request.path().to_owned(), ToString::to_string),
+            uri: mask_url(
+                &request
+                    .uri()
+                    .path_and_query()
+                    .map_or_else(|| request.path().to_owned(), ToString::to_string),
+                &self.settings,
+            ),
             headers: self.headers(request.headers()),
             stacked: stacked_ids(cookie_header),
             cookies: self.cookies(cookie_header),
@@ -410,7 +433,8 @@ impl CollectRequests {
         let page_file = component.as_deref().and_then(|component| self.page_file(component));
         let props = page
             .filter(|_| self.settings.inertia_props)
-            .and_then(|mut page| page.get_mut("props").map(Value::take));
+            .and_then(|mut page| page.get_mut("props").map(Value::take))
+            .map(|props| self.mask(props));
 
         Inertia {
             component,
@@ -548,8 +572,15 @@ impl Middleware for CollectSession {
 
         let response = next.run(request).await;
 
-        let session =
-            session.map(|session| mask_session(Value::Object(session.all().into_iter().collect()), &self.settings));
+        let session = session.map(|session| {
+            let mut values = mask_session(Value::Object(session.all().into_iter().collect()), &self.settings);
+            for pointer in SESSION_URLS {
+                if let Some(Value::String(url)) = values.pointer_mut(pointer) {
+                    *url = mask_url(url, &self.settings);
+                }
+            }
+            values
+        });
         recorder.collect(|_, collected| {
             collected.session = session;
             collected.user = user;
